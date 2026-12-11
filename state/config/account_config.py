@@ -17,12 +17,6 @@ class AccountConfig(BaseConfig):
     def certid(self): return self._current["credentials"]["certid"]
 
     @property
-    def devid(self): return self._current["credentials"]["devid"]
-
-    @property
-    def token(self): return self._current["credentials"]["token"]
-
-    @property
     def refresh_token(self): return self._current["credentials"].get("refresh_token")
 
     @property

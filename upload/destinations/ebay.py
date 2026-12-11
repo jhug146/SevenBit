@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from ebaysdk.trading import Connection as TradingConnection
-import ebaysdk.exception
 import requests
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -9,6 +7,7 @@ from dataclasses import dataclass
 from http import HTTPStatus
 import os
 import time
+import uuid
 
 from upload.destinations.image_store import ImageStore
 from upload.destinations.base import Destination
@@ -16,25 +15,55 @@ from upload.destinations.ebay_oauth import EbayOAuth
 from upload.models.upload_result import UploadResult, ImageUploadResult, UploadStatus
 
 MEDIA_UPLOAD_URL = "https://apim.ebay.com/commerce/media/v1_beta/image/create_image_from_file"
+GRAPHQL_URL = "https://graphqlapi.ebay.com/graphql"
+
+VALIDATE_ONLY = os.environ.get("EBAY_VALIDATE_ONLY") == "1"
+
+CREATE_LISTING_MUTATION = """
+mutation CreateListing($input: CreateListingInput!) {
+  createListing(input: $input) {
+    __typename
+    ... on CreateListingSuccess {
+      listing { listingId }
+      warnings { ...Warning }
+    }
+    ... on CreateListingValidationSuccess {
+      warnings { ...Warning }
+    }
+    ... on CreateListingValidationError {
+      errorCode
+      errorMessage
+      violations {
+        ... on StandardListingValidationRuleViolation { violationCode violationDescription inputPath }
+        ... on SubsidiaryListingViolation { violationCode violationDescription inputPath }
+      }
+      warnings { ...Warning }
+    }
+  }
+}
+
+fragment Warning on ListingWarning {
+  ... on StandardListingWarning { warningCode warningMessage }
+  ... on SubsidiaryListingWarning { warningCode warningMessage }
+}
+"""
 
 
 @dataclass(frozen=True)
 class SiteInfo:
-    abbr: str
-    id: str
+    marketplace: str
     name: str
-    currency: str
     option_key: str
     label: str
 
 SITES = (
-    SiteInfo("US",        "0",   "ebay.com",    "USD", "US",  "US" ),
-    SiteInfo("UK",        "3",   "ebay.co.uk",  "GBP", "UK",  "UK" ),
-    SiteInfo("Australia", "15",  "ebay.com.au", "AUD", "AUS", "AUS"),
-    SiteInfo("France",    "71",  "ebay.fr",     "EUR", "FR",  "FRA"),
-    SiteInfo("Germany",   "77",  "ebay.de",     "EUR", "DE",  "GER"),
-    SiteInfo("Italy",     "101", "ebay.it",     "EUR", "IT",  "ITA"),
-    SiteInfo("Spain",     "186", "ebay.es",     "EUR", "ES",  "SPA"),
+    SiteInfo("EBAY_US", "ebay.com",    "US",  "US" ),
+    SiteInfo("EBAY_GB", "ebay.co.uk",  "UK",  "UK" ),
+    SiteInfo("EBAY_AU", "ebay.com.au", "AUS", "AUS"),
+    SiteInfo("EBAY_FR", "ebay.fr",     "FR",  "FRA"),
+    SiteInfo("EBAY_DE", "ebay.de",     "DE",  "GER"),
+    SiteInfo("EBAY_IT", "ebay.it",     "IT",  "ITA"),
+    SiteInfo("EBAY_ES", "ebay.es",     "ES",  "SPA"),
 )
 
 
@@ -140,7 +169,6 @@ class EbaySiteDestination(Destination):
         self.accounts = accounts
         self.upload_config = upload_config
         self.image_store = image_store
-        self.update_connection()
 
     @property
     def name(self) -> str:
@@ -156,26 +184,12 @@ class EbaySiteDestination(Destination):
     def clear_image_cache(self, sku: str):
         self.image_store.clear(sku)
 
-    def update_connection(self):
-        self.connection = TradingConnection(
-            config_file=None,
-            siteid=self.site.id,
-            devid=self.accounts.devid,
-            certid=self.accounts.certid,
-            token=self.accounts.token,
-            appid=self.accounts.appid,
-            domain="api.ebay.com",
-            debug=False
-        )
-
     def upload_images(self, paths: str, sku: str, title: str, display) -> list | None:
         return self.image_store.get_images(paths, sku, title, display)
 
-    def _unignored_errors(self, errors) -> list:
-        if isinstance(errors, dict):
-            errors = [errors]
+    def _unignored_warnings(self, warnings) -> list:
         ignored_codes = set(self.upload_config.ignored_warnings.get(self.site.option_key, []))
-        return [error for error in errors if str(error.get("ErrorCode")) not in ignored_codes]
+        return [w for w in warnings if w and str(w.get("warningCode")) not in ignored_codes]
 
     def upload_item(self, item_batch, images: list | None, listing_number: int) -> UploadResult:
         details = item_batch[self.site_num]
@@ -189,13 +203,13 @@ class EbaySiteDestination(Destination):
                 continue
             if self.upload_config.translate_headers:
                 item_specific_list.append({
-                    "Name": self.upload_config.is_names[suffix][self.site_num],
-                    "Value": details.specifics[detail]
+                    "name": self.upload_config.is_names[suffix][self.site_num],
+                    "values": [details.specifics[detail]]
                 })
             elif details.specifics[detail]:
                 item_specific_list.append({
-                    "Name": suffix,
-                    "Value": details.specifics[detail]
+                    "name": suffix,
+                    "values": [details.specifics[detail]]
                 })
 
         html = details.html.replace("&nbsp;", "")
@@ -207,68 +221,77 @@ class EbaySiteDestination(Destination):
         shipping_id = policies["shipping"][self.site_num]
         returns_id = policies["returns"][self.site_num]
 
-        request = {
-            "Item": {
-                "Title": details.title,
-                "SKU": details.sku,
-                "Description": f"<![CDATA[{html}]]>",
-                "ConditionDescription": details.condition_description,
-                "Country": self.upload_config.country,
-                "Location": self.upload_config.country,
-                "Site": self.site.abbr,
-                "SiteId": self.site.id,
-                "Currency": self.site.currency,
-                "ConditionID": details.ebay_condition,
-                "PrimaryCategory": {
-                    "CategoryID": self.upload_config.category_id_map[item_batch.original["IS_Department"]]
-                },
-                "ListingDuration": "GTC",
-                "StartPrice": details.price,
-                "SellerProfiles": {
-                    "SellerPaymentProfile":  {"PaymentProfileID":  payment_id},
-                    "SellerShippingProfile": {"ShippingProfileID": shipping_id},
-                    "SellerReturnProfile":   {"ReturnProfileID":   returns_id}
-                },
-                "SellerContactDetails": {
-                    "County": self.upload_config.county
-                },
-                "PostalCode": self.upload_config.postcode,
-                "Storefront": {
-                    "StoreCategoryID": details.specifics["eBay Store Category1ID"]
-                },
-                "ItemSpecifics": {
-                    "NameValueList": item_specific_list
-                },
-                "ProductListingDetails": {
-                    "EAN": "N/A"
-                },
-                "PictureDetails": {
-                    "PictureURL": images
-                },
-                "DispatchTimeMax": self.upload_config.max_dispatch_time
-            }
-        }
+        item_condition = {"conditionId": details.ebay_condition}
+        if details.ebay_condition != "1000":
+            item_condition["conditionDescription"] = details.condition_description
 
-        if request["Item"]["ConditionID"] == "1000":
-            del request["Item"]["ConditionDescription"]
+        listing_input = {
+            "idempotencyKey": uuid.uuid4().hex.upper(),
+            "marketplace": self.site.marketplace,
+            "sku": details.sku,
+            # The same SKU is listed on several marketplaces, so track by listing ID (as Trading did)
+            "inventoryTrackingBySku": False,
+            "product": {
+                "title": details.title,
+                "description": html,
+                "aspects": item_specific_list,
+                "imageUrls": images,
+                "itemCondition": item_condition,
+                "categories": {
+                    "primaryCategoryId": self.upload_config.category_id_map[item_batch.original["IS_Department"]],
+                    "storePrimaryCategoryId": details.specifics["eBay Store Category1ID"],
+                },
+            },
+            # Handling time comes from the fulfillment business policy
+            "listingTerms": {
+                "listingFormat": "FIXED_PRICE",
+                "lifecycleTerms": {"listingDurationInDays": "GTC"},
+                "itemLocation": {
+                    "country": self.upload_config.country,
+                    "postalCode": self.upload_config.postcode,
+                },
+                "paymentTerms": {"businessPolicyId": payment_id},
+                "returnTerms": {"businessPolicyId": returns_id},
+                "fulfillmentTerms": {"shippingTerms": {"businessPolicy": {"businessPolicyId": shipping_id}}},
+            },
+            "listingItems": {"items": [{
+                "itemTerms": {
+                    "pricingTerms": {"fixedPrice": details.price},
+                    "availability": {"quantityAvailable": 1},
+                },
+            }]},
+        }
+        if VALIDATE_ONLY:
+            listing_input["options"] = {"operationMode": "VALIDATE"}
 
         site_label = f"Listing {listing_number} Upload To {self.site.name}"
         try:
-            response = self.connection.execute("AddFixedPriceItem", request).dict()
-            ebay_status = response["Ack"] if ("Ack" in response) else None
+            response = requests.post(
+                GRAPHQL_URL,
+                headers={
+                    "Authorization": f"Bearer {self.image_store.oauth.get_access_token()}",
+                    "X-EBAY-C-MARKETPLACE-ID": self.site.marketplace,
+                    "Content-Type": "application/json",
+                },
+                json={"query": CREATE_LISTING_MUTATION, "variables": {"input": listing_input}},
+                timeout=120,
+            )
+            body = response.json()
+        except (requests.RequestException, ValueError, RuntimeError) as error:
+            return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: {error}")
 
-            if ebay_status == "Success":
-                return UploadResult(UploadStatus.SUCCESS, message=f"{site_label}: Success")
-            elif ebay_status == "Warning":
-                remaining_errors = self._unignored_errors(response.get("Errors", []))
-                if not remaining_errors:
-                    return UploadResult(UploadStatus.SUCCESS, message=f"{site_label}: Success (ignored warning)")
-                return UploadResult(UploadStatus.WARNING, message=f"{site_label}: Ebay Upload  ---  Warning  ----  {remaining_errors}")
-            elif ebay_status == "Failure":
-                return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: Ebay Upload  ---  Failure  ----  {response}")
-            else:
-                return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: No Response / Other Error\nLikely An Issue With Ebay Server Or Your Internet Connection\n")
-        except ebaysdk.exception.ConnectionError as error:
-            if "Duplicate" in str(error):
-                return UploadResult(UploadStatus.FAILURE, message="Item is a duplicate")
-            return UploadResult(UploadStatus.FAILURE, message=str(error))
+        result = (body.get("data") or {}).get("createListing")
+        if not result:
+            return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: Ebay Upload  ---  Failure  ----  {body.get('errors', body)}")
+
+        kind = result.get("__typename")
+        if kind == "CreateListingValidationError":
+            return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: Ebay Upload  ---  Failure  ----  {result.get('errorMessage')} {result.get('violations')}")
+        if kind not in ("CreateListingSuccess", "CreateListingValidationSuccess"):
+            return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: Ebay Upload  ---  Unexpected response  ----  {result}")
+
+        outcome = "Validated (not listed)" if kind == "CreateListingValidationSuccess" else "Success"
+        remaining_warnings = self._unignored_warnings(result.get("warnings") or [])
+        if remaining_warnings:
+            return UploadResult(UploadStatus.WARNING, message=f"{site_label}: {outcome}  ---  Warning  ----  {remaining_warnings}")
+        return UploadResult(UploadStatus.SUCCESS, message=f"{site_label}: {outcome}")

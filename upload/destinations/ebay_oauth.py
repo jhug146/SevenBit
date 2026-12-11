@@ -6,16 +6,15 @@ import time
 import requests
 
 TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
-SCOPE = "https://api.ebay.com/oauth/api_scope/sell.inventory"
+SCOPE = "https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.listing"
 EXPIRY_BUFFER_SECONDS = 60
 
 
 class EbayOAuth:
     """Exchanges the account's stored refresh token for a short-lived user access
-    token needed by eBay's REST APIs (e.g. the Media API), caching it until shortly
-    before it expires. Unlike the Trading API's Auth'n'Auth token, REST APIs require
-    a real OAuth user access token obtained via the authorization code grant; the
-    refresh token that grant produces is what accounts.refresh_token holds.
+    token needed by eBay's REST and GraphQL APIs (Media API, Listing API), caching it
+    until shortly before it expires. The refresh token comes from the authorization
+    code grant and is what accounts.refresh_token holds.
     """
 
     def __init__(self, accounts):
@@ -30,7 +29,7 @@ class EbayOAuth:
         if not refresh_token:
             raise RuntimeError(
                 "No eBay OAuth refresh token configured for this account. "
-                "Generate one (scope sell.inventory) via the eBay Developer Portal's "
+                "Generate one (scopes sell.inventory and sell.listing) via the eBay Developer Portal's "
                 "User Tokens tool and add it as credentials.refresh_token in accounts.json."
             )
 
