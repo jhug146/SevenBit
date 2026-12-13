@@ -427,8 +427,7 @@ class VintedDestination(Destination):
                                              "Denim")
             except TimeoutException:
                 pass
-            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
-            _human_delay(0.3, 0.6)
+            self._close_open_menus(driver)
             self._fill_text(driver, wait, "[data-testid='price-input--input']", _vinted_price(item))
 
             _wander_mouse(driver)
@@ -545,34 +544,81 @@ class VintedDestination(Destination):
         except Exception:
             pass
 
-    def _clear_and_select_colour(self, driver, wait, colour: str):
-        try:
-            trigger = wait.until(EC.presence_of_element_located(
-                (By.CSS_SELECTOR, "[data-testid='color-select-dropdown-input']")
-            ))
+    _OPEN_TRIGGER_CSS = "button.select-root[aria-expanded='true'], [aria-haspopup='menu'][aria-expanded='true']"
+
+    def _close_open_menus(self, driver):
+        """Press Escape until no select menu is open. The new 'bloom' selects are
+        modal menus: while one is open, a click anywhere else only closes it and
+        does NOT reach the element clicked — which made later fields get skipped."""
+        for _ in range(4):
+            if not driver.find_elements(By.CSS_SELECTOR, self._OPEN_TRIGGER_CSS):
+                return
+            ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+            _human_delay(0.3, 0.6)
+
+    def _open_dropdown(self, driver, wait, trigger_selector: str):
+        """Click a select trigger until it reports aria-expanded=true.
+        Returns the open menu's content element, or None if it can't be located."""
+        self._close_open_menus(driver)
+        for _ in range(3):
+            trigger = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, trigger_selector)))
             _move_to(driver, trigger)
             _human_delay(0.3, 0.6)
             ActionChains(driver).click(trigger).perform()
-            _human_delay(0.8, 1.5)
-            # Colours are a grid of swatch tiles: <div role="checkbox" aria-label="Blue">
+            try:
+                WebDriverWait(driver, 4).until(lambda d: d.find_element(
+                    By.CSS_SELECTOR, trigger_selector).get_attribute("aria-expanded") == "true")
+                break
+            except TimeoutException:
+                self._close_open_menus(driver)
+        else:
+            raise TimeoutException(f"dropdown {trigger_selector} would not open")
+        _human_delay(0.8, 1.5)
+
+        trigger = driver.find_element(By.CSS_SELECTOR, trigger_selector)
+        content_id = trigger.get_attribute("aria-controls")
+        if content_id:
+            found = driver.find_elements(By.ID, content_id)
+            if found:
+                return found[0]
+        testid = (trigger.get_attribute("data-testid") or "").replace("-input", "-content")
+        for css in (f"[data-testid='{testid}']", "[role='menu'][data-state='open']"):
+            found = [e for e in driver.find_elements(By.CSS_SELECTOR, css) if e.is_displayed()]
+            if found:
+                return found[-1]
+        return None
+
+    def _clear_and_select_colour(self, driver, wait, colour: str):
+        try:
+            content = self._open_dropdown(driver, wait, "[data-testid='color-select-dropdown-input']")
             s = _xpath_str(colour.strip().lower())
-            tile = wait.until(EC.presence_of_element_located((By.XPATH,
-                f"//div[@data-testid='color-select-dropdown-content']"
-                f"//div[@role='checkbox'][translate(normalize-space(@aria-label),"
-                f"'{string.ascii_uppercase}','{string.ascii_lowercase}')={s}]"
-            )))
-            # The swatch grid scrolls inside its own card; bring the tile into view there
-            driver.execute_script("arguments[0].scrollIntoView({block: 'nearest'});", tile)
-            _human_delay(0.2, 0.4)
-            if tile.get_attribute("aria-checked") != "true":
-                ActionChains(driver).move_to_element(tile).click(tile).perform()
+            lc = lambda expr: (f"translate(normalize-space({expr}),"
+                               f"'{string.ascii_uppercase}','{string.ascii_lowercase}')")
+            # Swatch tile: role checkbox/option/menuitem, matched by aria-label or text
+            xpath = (f".//*[@role='checkbox' or @role='menuitemcheckbox' or @role='option' "
+                     f"or @role='menuitem'][{lc('@aria-label')}={s} or {lc('.')}={s}]")
+            root = content or driver
+            if content is None:
+                xpath = xpath[1:]  # search the whole document
+            try:
+                tile = WebDriverWait(driver, 5).until(
+                    lambda d: next((e for e in root.find_elements(By.XPATH, xpath) if e.is_displayed()), False))
+            except TimeoutException:
+                tile = None
+            if tile is None:
+                self._scroll_and_click(driver, wait, colour, root=content)
+            else:
+                driver.execute_script("arguments[0].scrollIntoView({block: 'nearest'});", tile)
+                _human_delay(0.2, 0.4)
+                if tile.get_attribute("aria-checked") != "true":
+                    ActionChains(driver).move_to_element(tile).click(tile).perform()
             _human_delay(0.5, 1.0)
         except TimeoutException:
             pass
-        # Explicitly close the dropdown before moving on to prevent
-        # subsequent mouse movements landing on still-open colour options
-        driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
-        _human_delay(0.3, 0.6)
+        finally:
+            # Colour is multi-select so the menu stays open; it must be closed
+            # or the next click is swallowed
+            self._close_open_menus(driver)
 
     def _select_category(self, driver, wait, item):
         """Open the category modal and navigate the hierarchy by scrolling and clicking."""
@@ -618,6 +664,7 @@ class VintedDestination(Destination):
             _human_delay(0.2, 0.4)
             ActionChains(driver).click(btn).perform()
             _human_delay(0.8, 1.5)
+        self._close_open_menus(driver)
 
     def _select_via_search(self, driver, wait, trigger_selector: str, search_input_id: str, search_text: str):
         """Open a search-based modal dropdown, type the search term, scroll to and click the result."""
@@ -633,19 +680,21 @@ class VintedDestination(Destination):
         self._scroll_and_click(driver, wait, search_text)
 
     def _select_dropdown_option(self, driver, wait, trigger_selector: str, option_text: str, scope: str = ""):
-        trigger = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, trigger_selector)))
-        ActionChains(driver).move_to_element(trigger).perform()
-        _human_delay(0.3, 0.6)
-        ActionChains(driver).click(trigger).perform()
-        _human_delay(0.8, 1.5)
-        self._scroll_and_click(driver, wait, option_text, extra=scope)
+        content = self._open_dropdown(driver, wait, trigger_selector)
+        self._scroll_and_click(driver, wait, option_text, extra=scope, root=content)
         _human_delay(0.5, 1.0)
+        self._close_open_menus(driver)
 
-    def _scroll_and_click(self, driver, wait, text: str, extra: str = ""):
+    def _scroll_and_click(self, driver, wait, text: str, extra: str = "", root=None):
         """Find an element by visible text, scroll it into view, and click it.
         extra: optional XPath prefix to scope the search (e.g. '//li[@role=\"tab\"]').
+        root: optional element (the open menu) to search inside, so text elsewhere
+        on the page (e.g. a select's current value) can't be clicked by mistake.
         Matching is case-insensitive and whitespace-normalised."""
         prefix = extra or "//*"
+        if root is not None and prefix.startswith("/"):
+            prefix = "." + prefix
+        search = root if root is not None else driver
         s = _xpath_str(text.strip().lower())
         def _lc(expr):
             return f"translate(normalize-space({expr}),'{string.ascii_uppercase}','{string.ascii_lowercase}')"
@@ -653,7 +702,7 @@ class VintedDestination(Destination):
                  f"or @role='button' or not(*)][{_lc('.')}={s}]")
 
         def _first_visible(d):
-            for el in d.find_elements(By.XPATH, xpath):
+            for el in search.find_elements(By.XPATH, xpath):
                 if el.is_displayed() and el.is_enabled():
                     return el
             return False
