@@ -24,8 +24,8 @@ from selenium.common.exceptions import StaleElementReferenceException, TimeoutEx
 
 from upload.destinations.base import Destination
 from upload.destinations.vinted_form import (
-    FIELDS, FORM_MARKERS, FormError, describe_field, find_field, find_now, read_options, read_value,
-    set_value, shows_only_option, shows_option, text_matches,
+    FIELDS, FORM_MARKERS, FormError, describe_field, discover_field, find_field, find_now, name_field,
+    read_options, read_value, save_fields, set_value, shows_only_option, shows_option, text_matches,
 )
 from upload.destinations.vinted_health import FormCapture, HealthReport, HealthStatus, HealthStore
 from upload.models.upload_result import UploadResult, UploadStatus
@@ -349,6 +349,7 @@ class VintedDestination(Destination):
         self._login_timeout = 600   # seconds to wait for the user to log in
         self._fallbacks_used = []
         self._capture = None        # FormCapture while a health check is running
+        self._renamed = {}          # key -> original Field, for new names being tried by a check
         self._profile_dir = upload_config.vinted_profile_dir
         self._condition_labels = upload_config.condition_labels
         self._driver = None
@@ -391,6 +392,22 @@ class VintedDestination(Destination):
             _human_delay(1.5, 2.5)
             self._driver.get(self._SELL_URL)
 
+    def _close_browser(self):
+        """Close Chrome. The next check or upload starts it again."""
+        driver, self._driver = self._driver, None
+        if driver is None:
+            return
+        try:
+            # Ask Chrome to exit first: quit() kills it, which can lose the saved login
+            driver.execute_cdp_cmd("Browser.close", {})
+            time.sleep(1)
+        except Exception:
+            pass
+        try:
+            driver.quit()
+        except Exception:
+            log.warning("Vinted: could not close Chrome", exc_info=True)
+
     def upload_images(self, paths: str, sku: str, title: str, display) -> list | None:
         """Vinted images are uploaded as local files inside upload_item.
         This just parses the paths so upload_item can pass them to the file input."""
@@ -431,7 +448,18 @@ class VintedDestination(Destination):
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("Vinted is busy uploading. Try again when it has finished.")
         try:
-            return self._run_health_check(notify or (lambda message: None))
+            report = self._run_health_check(notify or (lambda message: None))
+            self._close_browser()
+            return report
+        finally:
+            self._lock.release()
+
+    def apply_repairs(self, repairs: dict):
+        """Save new field names the user has approved."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Vinted is busy uploading. Try again when it has finished.")
+        try:
+            save_fields(repairs)
         finally:
             self._lock.release()
 
@@ -442,6 +470,8 @@ class VintedDestination(Destination):
             self._notify("Vinted: running today's form check before uploading")
             report = self._run_health_check(self._notify)
             self._notify(report.summary())
+            if report.status is HealthStatus.RED:
+                self._close_browser()  # nothing will be uploaded, so don't leave a blank tab open
         if report.status is HealthStatus.RED:
             return ("uploads are blocked because today's form check failed: " + "; ".join(report.problems)
                     + ". Press Check Vinted to try again.")
@@ -457,6 +487,7 @@ class VintedDestination(Destination):
         capture = FormCapture()
         self._capture = capture
         self._fallbacks_used = []
+        self._renamed = {}
         normal_timeout, self._timeout = self._timeout, min(self._timeout, 10)
 
         def attempt(key, action):
@@ -470,6 +501,9 @@ class VintedDestination(Destination):
                     problem = f"{FIELDS[key].label} failed: {type(e).__name__}"
                     log.warning("Vinted check: %s failed", key, exc_info=True)
                 if not problem:
+                    if key in self._renamed:
+                        capture.repairs[key] = FIELDS[key]
+                        capture.problems.append(f"{FIELDS[key].label} not found under its usual name")
                     return True
                 self._close_open_menus(driver)
             capture.problems.append(problem)
@@ -520,6 +554,10 @@ class VintedDestination(Destination):
                 element, _ = find_now(driver, key)
                 if element is not None:
                     capture.fields[key] = describe_field(driver, key, element)
+                    if key in self._fallbacks_used:
+                        repair = name_field(driver, key, element)
+                        if repair and repair != FIELDS[key]:
+                            capture.repairs[key] = repair
             capture.fallbacks = list(self._fallbacks_used)
             capture.page_html = driver.page_source
             try:
@@ -527,6 +565,8 @@ class VintedDestination(Destination):
             except Exception:
                 pass
         finally:
+            FIELDS.update(self._renamed)  # new names are only kept if the user approves them
+            self._renamed = {}
             self._capture = None
             self._timeout = normal_timeout
             self._leave_form(driver)
@@ -571,7 +611,16 @@ class VintedDestination(Destination):
 
     def _find(self, driver, key: str):
         """Find a form field, noting it whenever the fallback name was needed."""
-        element, used_fallback = find_field(driver, key, self._timeout)
+        try:
+            element, used_fallback = find_field(driver, key, self._timeout)
+        except FormError:
+            # Only a check may guess at a renamed field. Real listings never do.
+            repair = discover_field(driver, key) if self._capture and key not in self._renamed else None
+            if repair is None:
+                raise
+            log.warning("Vinted: %s missing, trying %s", key, repair.selector)
+            self._renamed[key], FIELDS[key] = FIELDS[key], repair
+            element, used_fallback = find_field(driver, key, self._timeout)
         if used_fallback and key not in self._fallbacks_used:
             self._fallbacks_used.append(key)
             log.warning("Vinted: %s only found by fallback %s", key, FIELDS[key].fallback)

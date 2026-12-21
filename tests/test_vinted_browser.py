@@ -42,6 +42,11 @@ def dest(driver, tmp_path, monkeypatch):
     d._login_timeout = 1
     d._SELL_URL = FORM
     d.messages = []
+    d.closed = 0
+
+    def close_browser():  # the tests share one browser, so only count the closes
+        d.closed += 1
+    d._close_browser = close_browser
     d._display = SimpleNamespace(push_error=lambda message, sku: d.messages.append(message))
     return d
 
@@ -65,11 +70,12 @@ def test_healthy_form_is_green_and_nothing_is_submitted(dest, driver):
     report = dest.check_form()
     assert report.status is HealthStatus.GREEN, report.summary()
     assert driver.current_url == "about:blank"
+    assert dest.closed == 1
 
 
 @pytest.mark.parametrize("broken, status, expected", [
     ("size", HealthStatus.AMBER, "Size was only found by its fallback"),
-    ("size,size-id", HealthStatus.RED, "Size not found"),
+    ("size,size-id,size-label", HealthStatus.RED, "Size not found"),
     ("condition-option", HealthStatus.RED, "no longer offers: Very good"),
     ("colour-ignores", HealthStatus.RED, "Colour shows 'Black' instead of 'Blue'"),
     ("photos", HealthStatus.AMBER, "Photo box was only found by its fallback"),
@@ -83,6 +89,23 @@ def test_breakages_are_caught(dest, broken, status, expected):
     assert (pathlib.Path(report.folder) / "menu_colour.html").exists()
 
 
+def test_renamed_fields_get_a_tested_fix(dest):
+    before = dict(vinted.FIELDS)
+    dest._SELL_URL = FORM + "?break=size,size-id,title"
+    report = dest.check_form()
+    assert report.status is HealthStatus.RED, report.summary()
+    assert report.problems == ["Size not found under its usual name"]
+    assert report.repairs["size"].selector == "[data-testid='renamed-size']"
+    assert report.repairs["size"].fallback == "#other-size"
+    assert report.repairs["title"].selector == "[data-testid='renamed-title']"
+    assert vinted.FIELDS == before  # nothing changes until it is approved
+
+
+def test_unlabelled_field_gets_no_fix(dest):
+    dest._SELL_URL = FORM + "?break=size,size-id,size-label"
+    assert dest.check_form().repairs == {}
+
+
 def test_not_logged_in_is_not_reported_as_broken(dest):
     dest._SELL_URL = FORM + "?login=1"
     with pytest.raises(Exception, match="log in"):
@@ -94,6 +117,7 @@ def test_upload_checks_once_a_day_then_uploads(dest, batch, driver):
     result = upload(dest, batch)
     assert result.status is UploadStatus.SUCCESS, result.message
     assert driver.current_url.endswith("uploaded.html")
+    assert dest.closed == 0  # the upload carries on in the same browser
     assert any("GREEN" in m for m in dest.messages)
     dest.messages.clear()
     assert upload(dest, batch).status is UploadStatus.SUCCESS
@@ -106,6 +130,7 @@ def test_red_check_blocks_upload(dest, batch, driver):
     assert result.status is UploadStatus.FAILURE
     assert "blocked" in result.message
     assert driver.current_url == "about:blank"
+    assert dest.closed == 1
 
 
 def test_wrong_colour_is_saved_as_draft(dest, batch, driver):

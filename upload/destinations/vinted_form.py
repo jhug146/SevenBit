@@ -5,9 +5,12 @@ renames something, this is the only place that needs changing.
 """
 from __future__ import annotations
 
+import json
+import os
+import pathlib
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from selenium.webdriver.common.by import By
 
@@ -70,6 +73,89 @@ def find_field(driver, key: str, timeout: float):
         if waited >= timeout:
             raise FormError(f"{FIELDS[key].label} not found on the form")
         time.sleep(0.25)
+
+
+# ── Working out a renamed field ───────────────────────────────────────────────
+
+_TEXT_BOX = "input:not([type]), input[type=text], input[type=number], textarea"
+_MENU = "button, [aria-haspopup], [aria-expanded]"
+
+# What each field looks like to a person: (kind of element, words it's labelled with)
+_LOOKS_LIKE = {
+    "photos":      ("input[type=file][multiple]", ()),
+    "title":       (_TEXT_BOX, ("title",)),
+    "description": (_TEXT_BOX, ("description",)),
+    "category":    (_MENU, ("category",)),
+    "brand":       (_MENU, ("brand",)),
+    "size":        (_MENU, ("size",)),
+    "condition":   (_MENU, ("condition",)),
+    "colour":      (_MENU, ("colour", "colours", "color", "colors")),
+    "material":    (_MENU, ("material", "materials")),
+    "price":       (_TEXT_BOX, ("price",)),
+    "parcel":      ("input[type=radio]", ("medium",)),
+    "save":        ("button", ("upload",)),
+    "draft":       ("button", ("save draft",)),
+}
+
+
+def discover_field(driver, key: str) -> Field | None:
+    """Look for a missing field by its visible label and return its new names.
+    Returns None unless exactly one element fits."""
+    css, words = _LOOKS_LIKE[key]
+    found = driver.execute_script("""
+        const [css, words] = arguments;
+        const clean = t => (t || '').replace(/\\([^)]*\\)|\\*/g, ' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const byId = id => id && document.getElementById(id);
+        const names = e => [
+            ...[...(e.labels || [])].map(l => l.innerText),
+            ...[...document.querySelectorAll('label[for]')].filter(l => e.id && l.htmlFor === e.id).map(l => l.innerText),
+            e.getAttribute('aria-label'),
+            // This can point at a whole card, such as the parcel sizes, so take it line by line
+            ...(e.getAttribute('aria-labelledby') || '').split(/\\s+/).flatMap(i => ((byId(i) || {}).innerText || '').split('\\n')),
+            words.length && css === 'button' ? e.innerText : '',
+        ].map(clean);
+        return [...document.querySelectorAll(css)].filter(e => !words.length || names(e).some(n => words.includes(n)));
+    """, css, list(words)) or []
+    return name_field(driver, key, found[0]) if len(found) == 1 else None
+
+
+def name_field(driver, key: str, element) -> Field | None:
+    """The field entry that would find this element, or None if it has no dependable name."""
+    old = FIELDS[key]
+    selectors = []
+    testid, element_id = element.get_attribute("data-testid") or "", element.get_attribute("id") or ""
+    if re.fullmatch(r"[\w.:-]+", testid):
+        selectors.append(f"[data-testid='{testid}']")
+    # Ids with long numbers or odd punctuation are generated afresh on each visit
+    if re.fullmatch(r"[A-Za-z][\w-]*", element_id) and not re.search(r"\d{3}|^radix", element_id):
+        selectors.append(f"#{element_id}")
+    selectors = [s for s in selectors if len(driver.find_elements(By.CSS_SELECTOR, s)) == 1]
+    if not selectors:
+        return None
+    fallback = selectors[1] if len(selectors) > 1 else ""
+    if old.fallback and old.fallback != selectors[0] and driver.execute_script(
+            "return arguments[0].matches(arguments[1]);", element, old.fallback):
+        fallback = old.fallback
+    return replace(old, selector=selectors[0], fallback=fallback)
+
+
+def save_fields(repairs: dict, path=__file__):
+    """Write new names into the FIELDS list in this file, and use them from now on."""
+    path = pathlib.Path(path)
+    with open(path, encoding="utf-8", newline="") as f:
+        source = f.read()
+    for key, field in repairs.items():
+        names = [field.label, field.selector] + ([field.fallback] if field.fallback else [])
+        entry = "Field(" + ", ".join(json.dumps(n, ensure_ascii=False) for n in names) + "),"
+        source, count = re.subn(rf'(?m)^(    "{key}":\s*)Field\(.*\),(?=\r?$)', lambda m: m.group(1) + entry, source)
+        if count != 1:
+            raise FormError(f"could not find {field.label} in {path.name}, so nothing was changed")
+    compile(source, str(path), "exec")  # never save a file that won't load
+    temp = path.with_suffix(".tmp")
+    with open(temp, "w", encoding="utf-8", newline="") as f:
+        f.write(source)
+    os.replace(temp, path)
+    FIELDS.update(repairs)
 
 
 # ── Reading values back ───────────────────────────────────────────────────────
