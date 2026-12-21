@@ -80,7 +80,11 @@ def _build_vinted_title(item, sku_tag: str) -> str:
     colour = _title_case(item['IS_Colour'])
     prefix = "NEW " if item.ebay_condition == "1000" else ""
     jeans = "Stretch Jeans" if _get(item, "IS_Features") == "Stretch" else "Jeans"
-    return _dedup_words(f"{prefix}{model} {style} {fit} {jeans} {size} {colour}") + f" #{sku_tag}"
+    # Size is left out of the de-duplication, or "32 x 32" would lose its leg
+    head = _dedup_words(f"{prefix}{model} {style} {fit} {jeans}")
+    head_words = {w.lower() for w in head.split()}
+    colour = _dedup_words(" ".join(w for w in colour.split() if w.lower() not in head_words))
+    return " ".join(p for p in (head, size.strip(), colour) if p) + f" #{sku_tag}"
 
 
 _CONDITION_REWRITES = [
