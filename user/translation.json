@@ -1244,6 +1244,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         " </p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Click Here To Visit Our Shop For THOUSANDS More TOP QUALITY JEANS!</h3></a></div>"
       ],
       "US": [
@@ -1293,6 +1295,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         "</p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Click Here To Visit Our Shop For THOUSANDS More TOP QUALITY JEANS!</h3></a></div>"
       ],
       "AUS": [
@@ -1342,6 +1346,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         " </p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Click Here To Visit Our Shop For THOUSANDS More TOP QUALITY JEANS!</h3></a></div>"
       ],
       "DE": [
@@ -1391,6 +1397,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         "</p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Klicken Sie hier  um unseren Shop für Tausende weitere hochwertige Jeans zu besuchen!</h3></a></div>"
       ],
       "FR": [
@@ -1440,6 +1448,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         " </p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Cliquez ici pour visiter notre boutique pour des milliers d'autres JEANS DE QUALITÉ SUPÉRIEURE!</h3></a></div>"
       ],
       "IT": [
@@ -1489,6 +1499,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         " </p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Clicca qui per visitare il nostro negozio per MIGLIAIA DI JEANS DI ALTA QUALITÀ!</h3></a></div>"
       ],
       "ES": [
@@ -1538,6 +1550,8 @@
         "Condition 2",
         "</p><p class='tinfo'>",
         "Condition 3",
+        "</p><p class='tinfo'>",
+        "Condition 4",
         "</p><a href='http://stores.ebay.co.uk/the-jeans-galore-store' target='_blank'><h3 id='shop-link'>Haga clic aquí para visitar nuestra tienda y obtener MILES más DE JEANS DE ALTA CALIDAD.</h3></a></div>"
       ]
     },

@@ -155,6 +155,8 @@ class ItemGenerator:
                 html += str(round(float(item[temp[0]]) * float(temp[1])))
             elif "<" in cell:
                 html += cell
+            elif re.match(r"^Condition \d+$", cell):
+                html += item.get(cell, "")  # older spreadsheets may not have every condition column
             else:
                 html += item[cell]
 
@@ -172,7 +174,7 @@ class ItemGenerator:
             return ""
 
         conditions = []
-        for key in ("Condition 1", "Condition 2", "Condition 3"):
+        for key in ("Condition 1", "Condition 2", "Condition 3", "Condition 4"):
             text = str(item.get(key) or "").strip()
             if text:
                 conditions.append(text if text[-1] in ".!?" else text + ".")
