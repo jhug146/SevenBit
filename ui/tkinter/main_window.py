@@ -87,6 +87,7 @@ class UI(BaseUI):
             ("#129691", "Item Type",   actions.switch_item_type, 305,  0),
             ("#123f69", "Upload Mode", actions.change_upload_mode, 305, 50),
             ("#148920", "Get Status",  actions.get_status,      455,   0),
+            ("#0f7a80", "Check Vinted", actions.check_vinted,  455,  50),
         )
         for bg, text, cmd, x, y in button_details:
             tk.Button(self.options_frame, font=self.big_font, bg=bg, fg="white", width=10,

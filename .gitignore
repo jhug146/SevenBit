@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Private: browser login session, account credentials, saved Vinted pages
+profiles/
+user/accounts.json
+vinted_checks/

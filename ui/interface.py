@@ -12,6 +12,7 @@ class AppActions:
     switch_item_type: Callable
     change_upload_mode: Callable
     get_status: Callable
+    check_vinted: Callable
 
 
 class BaseUI(ABC):
