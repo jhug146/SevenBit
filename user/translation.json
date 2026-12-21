@@ -1698,6 +1698,10 @@
         "source": "Condition 1",
         "cases": [
           {
+            "contains": "in worn",
+            "value": "3010"
+          },
+          {
             "contains": "New",
             "value": "1000"
           },

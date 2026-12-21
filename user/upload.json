@@ -378,7 +378,8 @@
     "condition_labels": {
       "1000": "New with tags",
       "2990": "Very good",
-      "3000": "Good"
+      "3000": "Good",
+      "3010": "Satisfactory"
     },
     "ignored_warnings": {
       "AUS": ["21920338"]
