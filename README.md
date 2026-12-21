@@ -1,5 +1,5 @@
 # SevenBit
-Upload, translation and download tool for eBay's REST API.
+Upload and translation tool for eBay's REST API.
 
 ## SKU Wash Codes
 

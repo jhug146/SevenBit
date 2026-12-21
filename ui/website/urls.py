@@ -15,7 +15,6 @@ urlpatterns = [
     path("switch-account/",             views.switch_account,     name="switch_account"),
     path("switch-item-type/",           views.switch_item_type,   name="switch_item_type"),
     path("upload-mode/",                views.update_upload_mode, name="update_upload_mode"),
-    path("download/",                   views.download_items,     name="download_items"),
     path("status/",                     views.get_status,         name="get_status"),
     path("img/<path:image_path>",       views.serve_image,        name="serve_image"),
 ]

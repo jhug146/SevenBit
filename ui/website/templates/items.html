@@ -14,7 +14,6 @@
   <button class="btn btn-teal2" onclick="document.getElementById('accounts-dialog').showModal()">Accounts</button>
   <button class="btn btn-cyan" onclick="document.getElementById('item-type-dialog').showModal()">Item Type</button>
   <button class="btn btn-navy" onclick="document.getElementById('upload-mode-dialog').showModal()">Upload Mode</button>
-  <button class="btn btn-teal" onclick="document.getElementById('download-dialog').showModal()">Download</button>
   <button class="btn btn-green" onclick="getStatus()">Get Status</button>
 </div>
 
@@ -130,12 +129,6 @@
       {{ dest.label }}
     </label>
     {% endfor %}
-    <label class="checkbox-item">
-      <input type="checkbox" id="fast_images" {% if upload_mode.fast_images %}checked{% endif %}> Fast Images
-    </label>
-    <label class="checkbox-item">
-      <input type="checkbox" id="download_images" {% if upload_mode.download_images %}checked{% endif %}> Download Images with Items
-    </label>
   </div>
   {% else %}
   <p style="color:var(--text-muted);font-size:13px;">Upload mode not available.</p>
@@ -144,21 +137,6 @@
   <div class="dialog-footer">
     <button type="button" class="btn btn-secondary" onclick="document.getElementById('upload-mode-dialog').close()">Cancel</button>
     <button type="button" class="btn btn-primary" onclick="submitUploadMode()">Save</button>
-  </div>
-</dialog>
-
-
-<!-- ── Download Modal ───────────────────────────────────────── -->
-<dialog id="download-dialog">
-  <div class="dialog-title">Download Items</div>
-  <div class="form-group">
-    <label>Item numbers (comma-separated)</label>
-    <input type="text" id="download-input" placeholder="e.g. 1001, 1002, 1003">
-  </div>
-  <div id="download-error" class="dialog-error" style="display:none"></div>
-  <div class="dialog-footer">
-    <button type="button" class="btn btn-secondary" onclick="document.getElementById('download-dialog').close()">Cancel</button>
-    <button type="button" class="btn btn-primary" onclick="submitDownload()">Download</button>
   </div>
 </dialog>
 
@@ -250,23 +228,6 @@
       }
     });
   }
-
-  // Download
-  function submitDownload() {
-    clearDialogError('download-error');
-    const item_numbers = document.getElementById('download-input').value.trim();
-    postJSON('/download/', { item_numbers }).then(data => {
-      if (data.success) {
-        document.getElementById('download-dialog').close();
-        document.getElementById('download-input').value = '';
-      } else {
-        showDialogError('download-error', data.error || 'Error downloading items');
-      }
-    });
-  }
-  document.getElementById('download-input').addEventListener('keydown', e => {
-    if (e.key === 'Enter') submitDownload();
-  });
 
   // Get Status
   function getStatus() {

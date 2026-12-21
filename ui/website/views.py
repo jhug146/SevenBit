@@ -86,7 +86,7 @@ def items(request):
         )
         ebay_sites = []
         for i, (label, opt) in enumerate(zip(uc.ebay_labels, uc.ebay_options)):
-            if allowed is None or opt in allowed:
+            if opt in uc.VISIBLE_EBAY_OPTIONS and (allowed is None or opt in allowed):
                 ebay_sites.append({
                     "label": label,
                     "opt": opt,
@@ -103,8 +103,6 @@ def items(request):
         upload_mode_ctx = {
             "ebay_sites": ebay_sites,
             "website_dests": website_dests,
-            "fast_images": uc.fast_images,
-            "download_images": uc.download_images,
         }
 
     return render(request, "items.html", {
@@ -283,18 +281,7 @@ def update_upload_mode(request):
             uc.upload_state[i] = 1 if request.POST.get(f"ebay_{opt}") else 0
         for dest in uc._website_dests:
             uc._website_state[dest.name] = bool(request.POST.get(f"dest_{dest.name}"))
-        uc.fast_images = bool(request.POST.get("fast_images"))
-        uc.download_images = bool(request.POST.get("download_images"))
         return JsonResponse({"success": True})
-    return JsonResponse({"success": False})
-
-
-def download_items(request):
-    if request.method == "POST" and state.get_items:
-        raw = request.POST.get("item_numbers", "").strip()
-        if state.get_items.search_from_input(raw):
-            return JsonResponse({"success": True})
-        return JsonResponse({"success": False, "error": "Invalid numbers entered"})
     return JsonResponse({"success": False})
 
 

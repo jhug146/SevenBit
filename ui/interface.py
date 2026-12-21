@@ -7,7 +7,6 @@ from typing import Callable
 class AppActions:
     import_file: Callable
     upload: Callable
-    download: Callable
     switch_account: Callable
     switch_item_type: Callable
     change_upload_mode: Callable

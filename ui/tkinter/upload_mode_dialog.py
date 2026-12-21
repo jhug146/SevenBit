@@ -17,7 +17,7 @@ class UploadModeDialog:
         self._ebay_vars = []
         for i, country in enumerate(self.upload_mode.ebay_labels):
             opt = self.upload_mode.ebay_options[i]
-            if allowed is not None and opt not in allowed:
+            if opt not in self.upload_mode.VISIBLE_EBAY_OPTIONS or (allowed is not None and opt not in allowed):
                 self._ebay_vars.append(None)
                 continue
             tk.Label(self.win, text=country).grid(row=row, column=0)
@@ -36,20 +36,9 @@ class UploadModeDialog:
             self._website_vars[dest.name] = var
             row += 1
 
-        tk.Label(self.win, text="Fast images").grid(row=row, column=0)
-        self._fast_images_var = tk.IntVar(self.win, value=int(self.upload_mode.fast_images))
-        tk.Checkbutton(self.win, variable=self._fast_images_var, command=self._on_change).grid(row=row, column=1)
-        row += 1
-
-        tk.Label(self.win, text="Download images with items").grid(row=row, column=0)
-        self._download_images_var = tk.IntVar(self.win, value=int(self.upload_mode.download_images))
-        tk.Checkbutton(self.win, variable=self._download_images_var, command=self._on_change).grid(row=row, column=1)
-
     def _on_change(self):
         for i, var in enumerate(self._ebay_vars):
             if var is not None:
                 self.upload_mode.upload_state[i] = var.get()
         for name, var in self._website_vars.items():
             self.upload_mode._website_state[name] = bool(var.get())
-        self.upload_mode.fast_images = bool(self._fast_images_var.get())
-        self.upload_mode.download_images = bool(self._download_images_var.get())

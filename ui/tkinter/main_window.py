@@ -82,12 +82,11 @@ class UI(BaseUI):
         button_details = (
             ("#133ea1", "Import",      actions.import_file,       5,   0),
             ("#133e72", "Upload",      actions.upload,            5,  50),
-            ("#128f89", "Download",    actions.download,        155,   0),
-            ("#117f89", "Accounts",    actions.switch_account,  155,  50),
-            ("#129691", "Item Type",   actions.switch_item_type, 305,  0),
-            ("#123f69", "Upload Mode", actions.change_upload_mode, 305, 50),
-            ("#148920", "Get Status",  actions.get_status,      455,   0),
-            ("#0f7a80", "Check Vinted", actions.check_vinted,  455,  50),
+            ("#117f89", "Accounts",    actions.switch_account,  155,   0),
+            ("#129691", "Item Type",   actions.switch_item_type, 155, 50),
+            ("#123f69", "Upload Mode", actions.change_upload_mode, 305, 0),
+            ("#148920", "Get Status",  actions.get_status,      305,  50),
+            ("#0f7a80", "Check Vinted", actions.check_vinted,  455,   0),
         )
         for bg, text, cmd, x, y in button_details:
             tk.Button(self.options_frame, font=self.big_font, bg=bg, fg="white", width=10,

@@ -1,6 +1,6 @@
 import json
 
-from state.config import AccountConfig, UploadConfig, TranslationConfig, DownloadConfig
+from state.config import AccountConfig, UploadConfig, TranslationConfig
 
 
 def load_json_file(file, name=None):
@@ -16,11 +16,9 @@ class ItemType:
         self.accounts = AccountConfig()
         self.upload = UploadConfig()
         self.translation = TranslationConfig()
-        self.download = DownloadConfig()
         self.accounts.load(load_json_file("user/accounts.json"))
         self.get_info()
 
     def get_info(self, name="default"):
         self.upload.load(load_json_file("user/upload.json", name))
         self.translation.load(load_json_file("user/translation.json", name))
-        self.download.load(load_json_file("user/download.json"))

@@ -58,7 +58,7 @@ class SiteInfo:
 
 SITES = (
     SiteInfo("EBAY_US", "ebay.com",    "US",  "US" ),
-    SiteInfo("EBAY_GB", "ebay.co.uk",  "UK",  "UK" ),
+    SiteInfo("EBAY_GB", "ebay.co.uk",  "UK",  "Ebay UK"),
     SiteInfo("EBAY_AU", "ebay.com.au", "AUS", "AUS"),
     SiteInfo("EBAY_FR", "ebay.fr",     "FR",  "FRA"),
     SiteInfo("EBAY_DE", "ebay.de",     "DE",  "GER"),

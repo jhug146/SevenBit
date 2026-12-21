@@ -7,7 +7,6 @@ class _AppState:
         self.upload = None
         self.upload_changer = None
         self.item_type = None
-        self.get_items = None
         self.actions = None
         self.title = "SevenBit"
         self.outlined_items = []

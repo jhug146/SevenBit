@@ -1,4 +1,7 @@
 class UploadMode:
+    # eBay sites shown as toggles in the upload mode UI; other sites are currently unused.
+    VISIBLE_EBAY_OPTIONS = ("UK",)
+
     def __init__(self, upload_config, ebay_labels, ebay_options):
         self.upload_config = upload_config
         self.ebay_labels = ebay_labels
@@ -10,7 +13,6 @@ class UploadMode:
         default_sites = self.upload_config.default_sites
         self.upload_state = [1 if opt in default_sites else 0 for opt in self.ebay_options]
         self.fast_images = "IMG" in default_sites
-        self.download_images = "DIMG" in default_sites
         self._website_state = {dest.name: (dest.name in default_sites) for dest in self._website_dests}
 
     def register(self, all_dests):
