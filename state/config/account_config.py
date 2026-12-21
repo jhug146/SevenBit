@@ -4,8 +4,18 @@ from state.config.base_config import BaseConfig
 class AccountConfig(BaseConfig):
     def load(self, data):
         self._data = data
-        self._current = data[data["default"]]
+        self.current_key = data["default"]
+        self._current = data[self.current_key]
         self._validate()
+
+    @property
+    def names(self):
+        """Every account in accounts.json."""
+        return [key for key in self._data if key != "default"]
+
+    def refresh_names(self, data):
+        """Pick up accounts added to accounts.json since start-up, keeping the current one as it is."""
+        self._data = {**data, self.current_key: self._current}
 
     @property
     def name(self): return self._current["name"]
@@ -48,6 +58,7 @@ class AccountConfig(BaseConfig):
     def switch_account(self, name):
         try:
             self._current = self._data[name]
+            self.current_key = name
             self.upload.update_connections()
             return True
         except (ValueError, KeyError):

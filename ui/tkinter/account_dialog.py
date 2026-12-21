@@ -1,34 +1,12 @@
-import tkinter as tk
-import json
-
-from .utils import display_error
+from state.item_type import load_json_file
+from .choice_dialog import ChoiceDialog
 
 
-class AccountDialog:
-    def __init__(self, accounts, on_success):
-        self.accounts = accounts
-        self.on_success = on_success
+class AccountDialog(ChoiceDialog):
+    def __init__(self, parent_window, accounts, on_success):
+        def get_options():
+            accounts.refresh_names(load_json_file("user/accounts.json"))
+            return accounts.names
 
-    def show(self):
-        with open("user/accounts.json", encoding="utf-8") as file:
-            self.accounts.account_data = json.load(file)
-
-        self.entry_var = tk.StringVar(value="")
-        self.win = tk.Toplevel()
-        self.win.title("Choose account")
-        self.win.geometry("120x45")
-        self.win.iconphoto(False, tk.PhotoImage(file="images/icon.png"))
-
-        tk.Label(self.win, text="Enter account name:").grid(row=0, column=0)
-        self.entry = tk.Entry(self.win, textvariable=self.entry_var)
-        self.entry.focus()
-        self.entry.grid(row=1, column=0)
-        self.entry.bind("<Return>", lambda x: self._confirm())
-
-    def _confirm(self):
-        name = self.entry.get()
-        if self.accounts.switch_account(name):
-            self.win.destroy()
-            self.on_success()
-        else:
-            display_error(f"The account: {name} was not found")
+        super().__init__(parent_window, "Accounts", "Choose the account to upload with.", "#117f89",
+                         get_options, lambda: accounts.current_key, accounts.switch_account, on_success)

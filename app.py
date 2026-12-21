@@ -71,9 +71,9 @@ class App:
         item_type.accounts.set_upload_attr(upload)
         ui.set_upload_attr(upload)
 
-        account_dialog = AccountDialog(item_type.accounts, on_success=lambda: ui.update_title(item_type.accounts))
-        item_type_dialog = ItemTypeDialog(item_type, on_success=lambda: ui.update_title(item_type.accounts))
-        upload_mode_dialog = UploadModeDialog(upload_changer, item_type.accounts)
+        account_dialog = AccountDialog(ui.window, item_type.accounts, on_success=lambda: ui.update_title(item_type.accounts))
+        item_type_dialog = ItemTypeDialog(ui.window, item_type, on_success=lambda: ui.update_title(item_type.accounts))
+        upload_mode_dialog = UploadModeDialog(ui.window, upload_changer, item_type.accounts)
         vinted_check_dialog = VintedCheckDialog(ui.window, vinted_dest)
 
         ui.register_actions(AppActions(

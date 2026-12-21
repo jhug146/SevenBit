@@ -1,3 +1,4 @@
+import threading
 import tkinter as tk
 import tkinter.font
 import tkinter.filedialog
@@ -18,7 +19,7 @@ def deleter_status_message(account_config):
         response = requests.post(account_config.website_url + "/is_deleter_running/", data={
             "username": website_data["username"],
             "password": website_data["password"]
-        })
+        }, timeout=10)
         if response.text == "True":
             return "Deleter Is Running"
         else:
@@ -117,7 +118,24 @@ class UI(BaseUI):
             child.destroy()
 
     def update_title(self, accounts):
-        self.window.title(f"SevenBit - {accounts.name} - {self.upload_config.name} - {deleter_status_message(accounts)}")
+        """Show the new title at once, then add the deleter status when the website answers.
+        The check runs off the main thread so a slow website doesn't freeze the window."""
+        start = f"SevenBit - {accounts.name} - {self.upload_config.name}"
+        self.window.title(f"{start} - Checking deleter\u2026")
+        self._title_check = getattr(self, "_title_check", 0) + 1
+        check, result = self._title_check, []
+
+        threading.Thread(target=lambda: result.append(deleter_status_message(accounts)), daemon=True).start()
+
+        def poll():
+            if check != self._title_check:
+                return  # a newer update has replaced this one
+            if result:
+                self.window.title(f"{start} - {result[0]}")
+            else:
+                self.window.after(100, poll)
+
+        self.window.after(100, poll)
 
     def make_font(self, size):
         return tkinter.font.Font(self.window, family="Helvetica", size=size)
