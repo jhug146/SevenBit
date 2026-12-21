@@ -28,6 +28,20 @@ SKUs (`SK-NNNNNN`) are obfuscated into 5-character hex wash codes for external u
 
 ---
 
+## Vinted form check
+
+Before the first Vinted upload each day (or when you press **Check Vinted**), the app fills in a made-up
+listing, reads every field back and leaves without uploading or saving a draft.
+
+- **Green**: everything works.
+- **Amber**: everything works, but Vinted has changed the form since the last good check.
+- **Red**: a field is broken. Vinted uploads are blocked until a check passes.
+
+Evidence for amber and red checks is saved in `vinted_checks/`. Field names live in
+`upload/destinations/vinted_form.py`; that is usually the only file to edit when Vinted renames something.
+
+---
+
 ## Setup
 
 ```bash

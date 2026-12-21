@@ -12,6 +12,7 @@ from ui.tkinter.account_dialog import AccountDialog
 from ui.tkinter.item_type_dialog import ItemTypeDialog
 from ui.tkinter.download_dialog import DownloadDialog
 from ui.tkinter.upload_mode_dialog import UploadModeDialog
+from ui.tkinter.vinted_check_dialog import VintedCheckDialog
 from download import GetItems
 from upload.destinations import EbayImageStore, EbaySiteDestination, WebsiteDestination, VintedDestination, SITES
 
@@ -78,6 +79,7 @@ class App:
         item_type_dialog = ItemTypeDialog(item_type, on_success=lambda: ui.update_title(item_type.accounts))
         download_dialog = DownloadDialog(ui.window, get_items)  # ui.window is tkinter-specific
         upload_mode_dialog = UploadModeDialog(upload_changer, item_type.accounts)
+        vinted_check_dialog = VintedCheckDialog(ui.window, vinted_dest)
 
         ui.register_actions(AppActions(
             import_file=functools.partial(import_file, ui, item_type.accounts.import_folder),
@@ -87,6 +89,7 @@ class App:
             switch_item_type=item_type_dialog.show,
             change_upload_mode=upload_mode_dialog.show,
             get_status=functools.partial(ui.update_title, item_type.accounts),
+            check_vinted=vinted_check_dialog.show,
         ))
 
         self.ui = ui

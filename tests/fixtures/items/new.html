@@ -1,0 +1,79 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Mock Vinted sell form</title>
+<!-- Imitates how the app understands Vinted's form. It is not a copy of the real page. -->
+<style>body{font:16px sans-serif} .menu{border:1px solid;max-height:200px;overflow:auto;width:300px}
+ .menu div{padding:6px} .scrim{position:fixed;inset:0} .menu{position:relative;z-index:2;background:#fff}
+ .select-root{display:block;width:300px;min-height:30px;margin:8px}</style>
+<div id="form"></div>
+<script>
+const q = new URLSearchParams(location.search), broken = (q.get('break') || '').split(',');
+const form = document.getElementById('form');
+window.pressed = [];
+function add(html) { const d = document.createElement('div'); d.innerHTML = html; form.append(d); return d; }
+const tid = (key, name) => broken.includes(key) ? 'renamed-' + key : name;
+const pid = (key, name) => broken.includes(key + '-id') ? 'other-' + key : name;
+
+function select(key, testid, id, options, multi) {
+  const box = add(`<button class="select-root" id="${pid(key, id)}" aria-haspopup="menu" aria-expanded="false"
+    aria-controls="menu-${key}" data-testid="${tid(key, testid)}"></button>`);
+  const button = box.firstChild, chosen = new Set(key === 'colour' ? ['Black'] : []);
+  let menu, scrim;
+  const show = () => button.textContent = [...chosen].join(', ');
+  const close = () => { if (menu) { menu.remove(); scrim.remove(); menu = null; button.setAttribute('aria-expanded', 'false'); } };
+  document.addEventListener('keydown', e => e.key === 'Escape' && close());
+  button.onclick = () => {
+    if (menu) return close();
+    button.setAttribute('aria-expanded', 'true');
+    scrim = document.createElement('div'); scrim.className = 'scrim'; scrim.onclick = close; box.append(scrim);
+    menu = document.createElement('div'); menu.className = 'menu'; menu.id = 'menu-' + key; box.append(menu);
+    options.forEach(name => {
+      const o = document.createElement('div');
+      o.setAttribute('role', multi ? 'checkbox' : 'radio'); o.setAttribute('aria-label', name);
+      o.setAttribute('aria-checked', chosen.has(name));
+      o.innerHTML = '<span></span>'; o.firstChild.textContent = name;
+      o.onclick = () => {
+        if (broken.includes(key + '-ignores')) return;
+        if (!multi) chosen.clear();
+        multi && chosen.has(name) ? chosen.delete(name) : chosen.add(name);
+        o.setAttribute('aria-checked', chosen.has(name)); show();
+        if (!multi) close();
+      };
+      menu.append(o);
+    });
+  };
+  show();
+}
+
+if (q.get('login')) {
+  form.textContent = 'Log in';
+} else {
+  add(`<input type="file" multiple data-testid="${tid('photos', 'add-photos-input')}">`);
+  add(`<input id="title" data-testid="${tid('title', 'title--input')}">`);
+  add(`<textarea id="description" data-testid="description--input"></textarea>`);
+  add(`<input id="price" data-testid="price-input--input" onchange="this.value = '£' + Number(this.value).toFixed(2)">`);
+  const box = add(`<button class="select-root" id="category" aria-expanded="false" aria-controls="menu-category"
+    data-testid="catalog-select-dropdown-input"></button><div id="menu-category" class="menu" hidden></div>`);
+  const [trigger, menu] = box.children;
+  const levels = [['Women', 'Men'], ['Shoes', 'Clothing'], ['Tops', 'Jeans'],
+    ['Skinny jeans', 'Slim fit jeans', 'Straight fit jeans']];
+  const draw = n => { menu.replaceChildren(...levels[n].map(name => {
+    const row = document.createElement('div'); row.setAttribute('role', n < 3 ? 'button' : 'radio');
+    row.innerHTML = `<span>${name}</span>`;
+    row.onclick = () => { if (n < 3) return draw(n + 1);
+      trigger.textContent = name; menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); if (!window.restDrawn) { window.restDrawn = true; rest(); } };
+    return row; })); };
+  trigger.onclick = () => { menu.hidden = false; trigger.setAttribute('aria-expanded', 'true'); draw(0); };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); } });
+}
+function rest() {
+  select('brand', 'brand-select-dropdown-input', 'brand', ["Levi's", 'Lee', 'Wrangler']);
+  select('size', 'category-size-single-grid-input', 'size', ['W30', 'W32', 'W34']);
+  select('condition', 'category-condition-single-list-input', 'condition',
+    ['New with tags', 'Very good', 'Good'].filter(c => !(broken.includes('condition-option') && c === 'Very good')));
+  select('colour', 'color-select-dropdown-input', 'color', ['Black', 'Blue', 'Grey'], true);
+  select('material', 'category-material-multi-list-input', 'material', ['Cotton', 'Denim'], true);
+  add(`<label><input type="radio" name="p" checked id="package_type_selector_1">Small</label>
+       <label><input type="radio" name="p" style="opacity:0" id="package_type_selector_2" data-testid="package_type_selector_2--input">Medium</label>`);
+  add(`<button data-testid="upload-form-save-button" onclick="location.href='../uploaded.html'">Upload</button>
+       <button data-testid="upload-form-save-draft-button" onclick="location.href='../draft.html'">Save draft</button>`);
+}
+</script>

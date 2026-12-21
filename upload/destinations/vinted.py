@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import re
 import string
 import time
@@ -19,10 +20,17 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.keys import Keys
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 
 from upload.destinations.base import Destination
+from upload.destinations.vinted_form import (
+    FIELDS, FORM_MARKERS, FormError, describe_field, find_field, find_now, read_options, read_value,
+    set_value, shows_only_option, shows_option, text_matches,
+)
+from upload.destinations.vinted_health import FormCapture, HealthReport, HealthStatus, HealthStore
 from upload.models.upload_result import UploadResult, UploadStatus
+
+log = logging.getLogger(__name__)
 
 
 def _chrome_major_version() -> int | None:
@@ -298,6 +306,25 @@ def _perturb_image(path: str) -> str:
     return tmp_path
 
 
+def _vinted_category(item) -> tuple:
+    """Return (department, category) as named in Vinted's category menu."""
+    style = item["IS_Style"]
+    fit = item["IS_Fit"]
+    if item["IS_Department"] != "Men":
+        if style in ("Bootcut", "Flared", "Wide-Leg"):
+            return "Women", "Flared jeans"
+        if style == "Boyfriend":
+            return "Women", "Boyfriend jeans"
+        if style in ("Skinny", "Tapered"):
+            return "Women", "Skinny jeans"
+        return "Women", "Straight jeans"
+    if style == "Skinny":
+        return "Men", "Skinny jeans"
+    if style != "Straight" and fit == "Slim":
+        return "Men", "Slim fit jeans"
+    return "Men", "Straight fit jeans"
+
+
 class VintedDestination(Destination):
     """Uploads items to Vinted via browser automation (undetected-chromedriver).
 
@@ -316,7 +343,12 @@ class VintedDestination(Destination):
         "https://www.vinted.co.uk/member/inbox",
     ]
 
-    def __init__(self, upload_config):
+    def __init__(self, upload_config, health_store: HealthStore | None = None):
+        self._health = health_store or HealthStore()
+        self._timeout = 20          # seconds to wait for a field or option
+        self._login_timeout = 600   # seconds to wait for the user to log in
+        self._fallbacks_used = []
+        self._capture = None        # FormCapture while a health check is running
         self._profile_dir = upload_config.vinted_profile_dir
         self._condition_labels = upload_config.condition_labels
         self._driver = None
@@ -339,6 +371,15 @@ class VintedDestination(Destination):
 
     def ensure_browser(self):
         """Start the Chrome browser if it is not already running."""
+        if self._driver is not None:
+            try:
+                self._driver.current_url
+            except Exception:  # the window was closed, so start a new one
+                try:
+                    self._driver.quit()
+                except Exception:
+                    pass
+                self._driver = None
         if self._driver is None:
             profile_path = pathlib.Path(self._profile_dir).resolve()
             profile_path.mkdir(parents=True, exist_ok=True)
@@ -361,6 +402,12 @@ class VintedDestination(Destination):
         item = item_batch.original
         with self._lock:
             try:
+                blocked = self._check_before_upload()
+            except Exception as e:
+                blocked = f"form check could not finish, so nothing was uploaded: {e}"
+            if blocked:
+                return UploadResult(UploadStatus.FAILURE, message=f"Vinted: {blocked}")
+            try:
                 result = self._do_upload(item, images)
             except Exception as e:
                 result = UploadResult(UploadStatus.FAILURE, message=f"Vinted: {e}")
@@ -373,31 +420,174 @@ class VintedDestination(Destination):
                 _human_delay(45, 150)
         return result
 
-    def _do_upload(self, item, images: list | None) -> UploadResult:
+    def _notify(self, message: str):
+        if self._display:
+            self._display.push_error(message, "")
+
+    # ── Health check ──────────────────────────────────────────────────────────
+
+    def check_form(self, notify=None) -> HealthReport:
+        """Run the health check now. Raises RuntimeError if an upload is using the browser."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Vinted is busy uploading. Try again when it has finished.")
+        try:
+            return self._run_health_check(notify or (lambda message: None))
+        finally:
+            self._lock.release()
+
+    def _check_before_upload(self) -> str:
+        """Check the form once a day. Returns why uploads are blocked, or '' if they aren't."""
+        report = self._health.load_today()
+        if report is None:
+            self._notify("Vinted: running today's form check before uploading")
+            report = self._run_health_check(self._notify)
+            self._notify(report.summary())
+        if report.status is HealthStatus.RED:
+            return ("uploads are blocked because today's form check failed: " + "; ".join(report.problems)
+                    + ". Press Check Vinted to try again.")
+        return ""
+
+    def _run_health_check(self, notify) -> HealthReport:
+        """Fill in a made-up listing, reading every field back, then leave the page.
+        Adds no photos and never presses Upload or Save draft."""
         self.ensure_browser()
         driver = self._driver
-        wait = WebDriverWait(driver, 20)
+        self._open_form(driver, notify)
+
+        capture = FormCapture()
+        self._capture = capture
+        self._fallbacks_used = []
+        normal_timeout, self._timeout = self._timeout, min(self._timeout, 10)
+
+        def attempt(key, action):
+            """Run one step, retrying once so a slow page isn't reported as a change."""
+            for retry in (False, True):
+                try:
+                    problem = action()
+                except FormError as e:
+                    problem = str(e)
+                except Exception as e:
+                    problem = f"{FIELDS[key].label} failed: {type(e).__name__}"
+                    log.warning("Vinted check: %s failed", key, exc_info=True)
+                if not problem:
+                    return True
+                self._close_open_menus(driver)
+            capture.problems.append(problem)
+            return False
+
+        def text(key, value):
+            self._fill_text(driver, key, value)
+            return self._check_text(driver, key, value)
+
+        def dropdown(key, value):
+            self._select_dropdown_option(driver, key, value)
+            return self._check_dropdown(driver, key, value)
+
+        def only(key, value):
+            self._select_only(driver, key, value)
+            return self._check_dropdown(driver, key, value, only=True)
+
+        def category():
+            self._pick_category(driver, "Men", "Straight fit jeans")
+            return self._check_category(driver, "Straight fit jeans")
+
+        def condition():
+            problem = dropdown("condition", "Good")
+            offered = [o["name"] for o in self._menu_options(driver, "condition")]
+            missing = [c for c in self._condition_labels.values()
+                       if not any(shows_option(c, name) for name in offered)]
+            return problem or (f"Condition no longer offers: {', '.join(missing)}" if missing else "")
+
+        try:
+            attempt("photos", lambda: self._find(driver, "photos") and "")
+            attempt("title", lambda: text("title", "Form check"))
+            attempt("description", lambda: text("description", "Form check, not a listing"))
+            if attempt("category", category):
+                attempt("brand", lambda: dropdown("brand", "Levi's"))
+                attempt("size", lambda: dropdown("size", "W32"))
+                attempt("condition", condition)
+                attempt("colour", lambda: only("colour", "Blue"))
+                attempt("material", lambda: only("material", "Denim"))
+                attempt("parcel", lambda: self._select_medium_parcel(driver))
+            else:
+                capture.problems.append("Brand, size, condition, colour, material and parcel were not "
+                                        "checked, because they depend on the category")
+            attempt("price", lambda: text("price", "20"))
+            attempt("save", lambda: self._find(driver, "save") and "")
+            attempt("draft", lambda: self._find(driver, "draft") and "")
+
+            for key in FIELDS:
+                element, _ = find_now(driver, key)
+                if element is not None:
+                    capture.fields[key] = describe_field(driver, key, element)
+            capture.fallbacks = list(self._fallbacks_used)
+            capture.page_html = driver.page_source
+            try:
+                capture.screenshot = driver.get_screenshot_as_png()
+            except Exception:
+                pass
+        finally:
+            self._capture = None
+            self._timeout = normal_timeout
+            self._leave_form(driver)
+        return self._health.record(capture)
+
+    @staticmethod
+    def _leave_form(driver):
+        """Abandon the half-filled form, accepting any 'leave this page?' prompt."""
+        try:
+            driver.get("about:blank")
+        except Exception:
+            pass
+        try:
+            driver.switch_to.alert.accept()
+        except Exception:
+            pass
+
+    # ── Opening the form ──────────────────────────────────────────────────────
+
+    def _open_form(self, driver, notify) -> bool:
+        """Open the sell form, waiting for the user to log in if needed.
+        Returns whether they were already logged in."""
+        def form_showing(d):
+            return any(find_now(d, key)[0] is not None for key in FORM_MARKERS)
 
         driver.get(self._SELL_URL)
         _human_delay(1.5, 3.0)
-
         self._dismiss_cookies(driver)
-
-        already_logged_in = True
         try:
-            WebDriverWait(driver, 5).until(EC.presence_of_element_located(
-                (By.CSS_SELECTOR, "[data-testid='add-photos-input']")
-            ))
+            WebDriverWait(driver, 10).until(form_showing)
+            return True
         except TimeoutException:
-            already_logged_in = False
-            if self._display:
-                self._display.push_error("Vinted: not logged in — please log in in the browser window, upload will resume automatically", "")
-            self._dismiss_cookies(driver)
-            WebDriverWait(driver, 600).until(EC.presence_of_element_located(
-                (By.CSS_SELECTOR, "[data-testid='add-photos-input']")
-            ))
-            _human_delay(1.0, 2.0)
-            self._dismiss_cookies(driver)
+            notify("Vinted: the sell form isn't showing. Please log in (or deal with whatever Vinted "
+                   "is asking) in the browser window, and this will carry on automatically")
+        try:
+            WebDriverWait(driver, self._login_timeout).until(form_showing)
+        except TimeoutException:
+            raise FormError("the sell form never appeared. Check the browser window: you may need to log in")
+        _human_delay(1.0, 2.0)
+        self._dismiss_cookies(driver)
+        return False
+
+    def _find(self, driver, key: str):
+        """Find a form field, noting it whenever the fallback name was needed."""
+        element, used_fallback = find_field(driver, key, self._timeout)
+        if used_fallback and key not in self._fallbacks_used:
+            self._fallbacks_used.append(key)
+            log.warning("Vinted: %s only found by fallback %s", key, FIELDS[key].fallback)
+            if self._capture is None:
+                self._notify(f"Vinted: {FIELDS[key].label} has been renamed. A fallback found it, "
+                             "but the app needs updating")
+        return element
+
+    # ── Uploading ─────────────────────────────────────────────────────────────
+
+    def _do_upload(self, item, images: list | None) -> UploadResult:
+        self.ensure_browser()
+        driver = self._driver
+        wait = WebDriverWait(driver, self._timeout)
+
+        already_logged_in = self._open_form(driver, self._notify)
 
         if already_logged_in and random.random() < 0.4:
             driver.get(random.choice(self._BROWSE_URLS))
@@ -406,49 +596,58 @@ class VintedDestination(Destination):
             driver.get(self._SELL_URL)
             _human_delay(1.5, 3.0)
 
-        temp_files = self._upload_photos(driver, wait, images[::-1])
+        title = _build_vinted_title(item, encode_sku(item.sku))
+        description = _build_vinted_description(item)
+        price = _vinted_price(item)
+        size = "W" + item["IS_Size"]
+        condition = self._condition_labels.get(item.ebay_condition, "Good")
+        colour = item["IS_Colour"]
+        department, category = _vinted_category(item)
+
+        temp_files = self._upload_photos(driver, images[::-1])
         try:
-            self._fill_text(driver, wait, "[data-testid='title--input']", _build_vinted_title(item, encode_sku(item.sku)))
+            self._fill_text(driver, "title", title)
             _wander_mouse(driver)
-            self._fill_textarea(driver, wait, "[data-testid='description--input']", _build_vinted_description(item))
+            self._fill_text(driver, "description", description)
             _wander_mouse(driver)
-            self._select_category(driver, wait, item)
-            self._select_dropdown_option(driver, wait, "[data-testid='brand-select-dropdown-input']",
-                                         item["IS_Brand"])
+            self._pick_category(driver, department, category)
+            self._select_dropdown_option(driver, "brand", item["IS_Brand"])
             _wander_mouse(driver)
-            self._select_dropdown_option(driver, wait, "[data-testid='category-size-single-grid-input']",
-                                         "W" + item["IS_Size"])
-            self._select_dropdown_option(driver, wait, "[data-testid='category-condition-single-list-input']",
-                                         self._condition_labels.get(item.ebay_condition, "Good"))
+            self._select_dropdown_option(driver, "size", size)
+            self._select_dropdown_option(driver, "condition", condition)
             _wander_mouse(driver)
-            self._clear_and_select_colour(driver, wait, item["IS_Colour"])
-            try:
-                self._select_dropdown_option(driver, wait, "[data-testid='category-material-multi-list-input']",
-                                             "Denim")
-            except TimeoutException:
-                pass
+            # If one of these can't be set, carry on: the read-back below reports it
+            for key, value in (("colour", colour), ("material", "Denim")):
+                try:
+                    self._select_only(driver, key, value)
+                except FormError as e:
+                    log.warning("Vinted: %s: %s", item.sku, e)
             self._close_open_menus(driver)
-            self._fill_text(driver, wait, "[data-testid='price-input--input']", _vinted_price(item))
+            self._fill_text(driver, "price", price)
 
             _wander_mouse(driver)
-            self._remove_wrong_colours(driver, item["IS_Colour"])
+            self._remove_wrong_colours(driver, colour)
             _human_delay(0.5, 1.0)
-            try:
-                medium_parcel = wait.until(EC.element_to_be_clickable(
-                    (By.CSS_SELECTOR, "[data-testid='package_type_selector_2--input']")
-                ))
-                ActionChains(driver).move_to_element(medium_parcel).perform()
-                _human_delay(0.2, 0.5)
-                ActionChains(driver).click(medium_parcel).perform()
-                _human_delay(0.3, 0.7)
-            except TimeoutException:
-                pass
+
+            # Read everything back. Anything wrong means Save draft, never Upload.
+            problems = self._collect_problems(
+                lambda: self._select_medium_parcel(driver),
+                lambda: self._check_text(driver, "title", title),
+                lambda: self._check_text(driver, "description", description),
+                lambda: self._check_category(driver, category),
+                lambda: self._check_dropdown(driver, "brand", item["IS_Brand"]),
+                lambda: self._check_dropdown(driver, "size", size),
+                lambda: self._check_dropdown(driver, "condition", condition),
+                lambda: self._check_dropdown(driver, "colour", colour, only=True),
+                lambda: self._check_dropdown(driver, "material", "Denim", only=True),
+                lambda: self._check_text(driver, "price", price),
+            )
             _human_delay(0.5, 1.0)
             uploaded = False
             try:
-                save_btn = wait.until(EC.element_to_be_clickable(
-                    (By.CSS_SELECTOR, "[data-testid='upload-form-save-button']")
-                ))
+                if problems:
+                    raise FormError("; ".join(problems))
+                save_btn = wait.until(EC.element_to_be_clickable(self._find(driver, "save")))
                 ActionChains(driver).move_to_element(save_btn).perform()
                 _human_delay(0.3, 0.8)
                 ActionChains(driver).click(save_btn).perform()
@@ -460,22 +659,21 @@ class VintedDestination(Destination):
             if uploaded:
                 return UploadResult(UploadStatus.SUCCESS, message=f"Vinted: {item.sku} uploaded")
 
-            # Upload button failed or page didn't navigate — fall back to Save Draft
+            # Something was wrong, or the page didn't navigate — fall back to Save Draft
+            reason = "; ".join(problems) or "upload button did not work"
             try:
-                draft_btn = wait.until(EC.element_to_be_clickable(
-                    (By.CSS_SELECTOR, "[data-testid='upload-form-save-draft-button']")
-                ))
+                draft_btn = wait.until(EC.element_to_be_clickable(self._find(driver, "draft")))
                 ActionChains(driver).move_to_element(draft_btn).perform()
                 _human_delay(0.3, 0.8)
                 ActionChains(driver).click(draft_btn).perform()
                 _human_delay(2.0, 4.0)
                 return UploadResult(UploadStatus.WARNING,
-                                    message=f"Vinted: {item.sku} saved as draft — upload button did not work")
+                                    message=f"Vinted: {item.sku} saved as draft — {reason}")
             except Exception:
                 pass
 
             return UploadResult(UploadStatus.FAILURE,
-                                message="Vinted: page did not navigate after submit and save draft also failed — check browser")
+                                message=f"Vinted: {item.sku} not uploaded ({reason}) and save draft also failed — check browser")
         finally:
             for f in temp_files:
                 try:
@@ -500,20 +698,18 @@ class VintedDestination(Destination):
         except Exception:
             pass
 
-    def _upload_photos(self, driver, wait, images: list | None) -> list:
+    def _upload_photos(self, driver, images: list | None) -> list:
         """Upload perturbed copies of the images. Returns temp file paths for cleanup."""
         if not images:
             return []
+        file_input = self._find(driver, "photos")
         temp_paths = [_perturb_image(p) for p in images]
-        file_input = wait.until(EC.presence_of_element_located(
-            (By.CSS_SELECTOR, "[data-testid='add-photos-input']")
-        ))
         file_input.send_keys("\n".join(str(pathlib.Path(p).resolve()) for p in temp_paths))
         _human_delay(1.0, 2.0)
         return temp_paths
 
-    def _fill_text(self, driver, wait, selector: str, text: str):
-        element = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
+    def _fill_text(self, driver, key: str, text: str):
+        element = self._find(driver, key)
         ActionChains(driver).move_to_element(element).perform()
         _human_delay(0.2, 0.4)
         ActionChains(driver).click(element).perform()
@@ -522,14 +718,67 @@ class VintedDestination(Destination):
         for char in text:
             element.send_keys(char)
             time.sleep(random.uniform(0.04, 0.12))
+        if not text_matches(key, text, read_value(driver, element)):
+            set_value(driver, element, text)  # typing sometimes drops letters
 
-    def _fill_textarea(self, driver, wait, selector: str, text: str):
-        self._fill_text(driver, wait, selector, text)
+    # ── Reading back ──────────────────────────────────────────────────────────
+    # Each check returns a description of what's wrong, or '' if the field is right.
+
+    @staticmethod
+    def _collect_problems(*checks) -> list:
+        problems = []
+        for check in checks:
+            try:
+                problem = check()
+            except FormError as e:
+                problem = str(e)
+            if problem:
+                problems.append(problem)
+        return problems
+
+    def _check_text(self, driver, key: str, expected: str) -> str:
+        actual = read_value(driver, self._find(driver, key))
+        if text_matches(key, expected, actual):
+            return ""
+        return f"{FIELDS[key].label} reads '{actual[:60]}' instead of '{expected[:60]}'"
+
+    def _check_category(self, driver, expected: str) -> str:
+        actual = read_value(driver, self._find(driver, "category"))
+        return "" if expected.lower() in actual.lower() else f"Category shows '{actual}' instead of '{expected}'"
+
+    def _check_dropdown(self, driver, key: str, expected: str, only: bool = False) -> str:
+        """only: nothing else may be selected (for menus that allow several choices)."""
+        matches = shows_only_option if only else shows_option
+        shown = read_value(driver, self._find(driver, key))
+        if matches(expected, shown):
+            return ""
+        # The closed menu may show its value differently, so look at what's ticked
+        ticked = [o["name"] for o in self._menu_options(driver, key) if o["checked"]]
+        if ticked and all(shows_option(expected, name) for name in ticked):
+            return ""
+        return f"{FIELDS[key].label} shows '{', '.join(ticked) or shown}' instead of '{expected}'"
+
+    def _menu_options(self, driver, key: str) -> list:
+        content = self._open_dropdown(driver, key)
+        options = read_options(driver, content) if content is not None else []
+        self._close_open_menus(driver)
+        return options
+
+    def _select_medium_parcel(self, driver) -> str:
+        def is_chosen():
+            radio = self._find(driver, "parcel")
+            return radio.is_selected() or radio.get_attribute("aria-checked") == "true"
+
+        if not is_chosen():
+            # The real radio is often invisible behind a styled one, so click it directly
+            driver.execute_script("arguments[0].click();", self._find(driver, "parcel"))
+            _human_delay(0.3, 0.7)
+        return "" if is_chosen() else "Medium parcel could not be selected"
 
     def _remove_wrong_colours(self, driver, correct_colour: str):
         """Remove any colour chips that don't match the intended colour."""
         try:
-            colour_area = driver.find_element(By.CSS_SELECTOR, "[data-testid='color-select-dropdown-input']")
+            colour_area = self._find(driver, "colour")
             chips = colour_area.find_elements(By.CSS_SELECTOR,
                 "[data-testid*='close'], [data-testid*='remove'], [aria-label*='emove'], button[class*='close'], button[class*='remove']"
             )
@@ -556,26 +805,19 @@ class VintedDestination(Destination):
             ActionChains(driver).send_keys(Keys.ESCAPE).perform()
             _human_delay(0.3, 0.6)
 
-    def _open_dropdown(self, driver, wait, trigger_selector: str):
-        """Click a select trigger until it reports aria-expanded=true.
-        Returns the open menu's content element, or None if it can't be located."""
-        self._close_open_menus(driver)
-        for _ in range(3):
-            trigger = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, trigger_selector)))
-            _move_to(driver, trigger)
-            _human_delay(0.3, 0.6)
-            ActionChains(driver).click(trigger).perform()
-            try:
-                WebDriverWait(driver, 4).until(lambda d: d.find_element(
-                    By.CSS_SELECTOR, trigger_selector).get_attribute("aria-expanded") == "true")
-                break
-            except TimeoutException:
-                self._close_open_menus(driver)
-        else:
-            raise TimeoutException(f"dropdown {trigger_selector} would not open")
-        _human_delay(0.8, 1.5)
+    def _find_trigger(self, driver, key: str):
+        """The element that opens a menu and reports aria-expanded. The usual name is
+        already that element; a fallback id may be on an input beside it."""
+        return driver.execute_script("""
+            const e = arguments[0];
+            if (e.hasAttribute('aria-expanded')) return e;
+            const near = e.closest('[aria-expanded]')
+                || (e.parentElement && e.parentElement.querySelector('[aria-expanded]'));
+            return near || e;
+        """, self._find(driver, key))
 
-        trigger = driver.find_element(By.CSS_SELECTOR, trigger_selector)
+    def _menu_content(self, driver, trigger):
+        """The open menu belonging to a trigger, or None if it can't be located."""
         content_id = trigger.get_attribute("aria-controls")
         if content_id:
             found = driver.find_elements(By.ID, content_id)
@@ -588,118 +830,126 @@ class VintedDestination(Destination):
                 return found[-1]
         return None
 
-    def _clear_and_select_colour(self, driver, wait, colour: str):
+    def _record_menu(self, driver, key: str, content):
+        """During a health check, keep a copy of each menu the first time it's opened."""
+        if self._capture is not None and content is not None and key not in self._capture.menus:
+            self._capture.add_menu(key, read_options(driver, content), content.get_attribute("outerHTML"))
+
+    def _open_dropdown(self, driver, key: str):
+        """Click a select trigger until it reports aria-expanded=true.
+        Returns the open menu's content element, or None if it can't be located."""
+        self._close_open_menus(driver)
+        for _ in range(3):
+            trigger = self._find_trigger(driver, key)
+            _move_to(driver, trigger)
+            _human_delay(0.3, 0.6)
+            ActionChains(driver).click(trigger).perform()
+            try:
+                WebDriverWait(driver, 4).until(
+                    lambda d: self._find_trigger(d, key).get_attribute("aria-expanded") == "true")
+                break
+            except TimeoutException:
+                self._close_open_menus(driver)
+        else:
+            raise FormError(f"{FIELDS[key].label} menu would not open")
+        _human_delay(0.8, 1.5)
+        content = self._menu_content(driver, self._find_trigger(driver, key))
+        self._record_menu(driver, key, content)
+        return content
+
+    def _select_only(self, driver, key: str, option: str):
+        """Tick one option in a multiple-choice menu and untick any others
+        (Vinted sometimes guesses them from the photos)."""
         try:
-            content = self._open_dropdown(driver, wait, "[data-testid='color-select-dropdown-input']")
-            s = _xpath_str(colour.strip().lower())
+            content = self._open_dropdown(driver, key)
+            s = _xpath_str(option.strip().lower())
             lc = lambda expr: (f"translate(normalize-space({expr}),"
                                f"'{string.ascii_uppercase}','{string.ascii_lowercase}')")
-            # Swatch tile: role checkbox/option/menuitem, matched by aria-label or text
-            xpath = (f".//*[@role='checkbox' or @role='menuitemcheckbox' or @role='option' "
-                     f"or @role='menuitem'][{lc('@aria-label')}={s} or {lc('.')}={s}]")
-            root = content or driver
-            if content is None:
-                xpath = xpath[1:]  # search the whole document
+            roles = "(@role='checkbox' or @role='menuitemcheckbox' or @role='option' or @role='menuitem')"
+            root = content if content is not None else driver
+            dot = "." if content is not None else ""  # no menu found: search the whole page
+
+            if content is not None:
+                for name in [o["name"] for o in read_options(driver, content) if o["checked"]]:
+                    if shows_option(option, name):
+                        continue
+                    wrong = _xpath_str(" ".join(name.split()))
+                    for tile in root.find_elements(By.XPATH, f".//*[{roles}][normalize-space(@aria-label)={wrong} "
+                                                             f"or normalize-space(.)={wrong}]")[:1]:
+                        driver.execute_script("arguments[0].scrollIntoView({block: 'nearest'});", tile)
+                        ActionChains(driver).move_to_element(tile).click(tile).perform()
+                        _human_delay(0.2, 0.4)
+
+            # Swatch tile or list row, matched by aria-label or text
+            xpath = f"{dot}//*[{roles}][{lc('@aria-label')}={s} or {lc('.')}={s}]"
             try:
                 tile = WebDriverWait(driver, 5).until(
                     lambda d: next((e for e in root.find_elements(By.XPATH, xpath) if e.is_displayed()), False))
             except TimeoutException:
                 tile = None
             if tile is None:
-                self._scroll_and_click(driver, wait, colour, root=content)
+                self._scroll_and_click(driver, key, option, root=content)
             else:
                 driver.execute_script("arguments[0].scrollIntoView({block: 'nearest'});", tile)
                 _human_delay(0.2, 0.4)
                 if tile.get_attribute("aria-checked") != "true":
                     ActionChains(driver).move_to_element(tile).click(tile).perform()
             _human_delay(0.5, 1.0)
-        except TimeoutException:
-            pass
         finally:
-            # Colour is multi-select so the menu stays open; it must be closed
-            # or the next click is swallowed
+            # The menu stays open after a choice; it must be closed or the next click is swallowed
             self._close_open_menus(driver)
 
-    def _select_category(self, driver, wait, item):
-        """Open the category modal and navigate the hierarchy by scrolling and clicking."""
-        style = item["IS_Style"]
-        fit = item["IS_Fit"]
-        is_women = item["IS_Department"] != "Men"
-        if is_women:
-            if style in ("Bootcut", "Flared", "Wide-Leg"):
-                category_label = "Flared jeans"
-            elif style == "Boyfriend":
-                category_label = "Boyfriend jeans"
-            elif style in ("Skinny", "Tapered"):
-                category_label = "Skinny jeans"
-            else:
-                category_label = "Straight jeans"
-        else:
-            if style == "Straight":
-                category_label = "Straight fit jeans"
-            elif style == "Skinny":
-                category_label = "Skinny jeans"
-            elif fit == "Slim":
-                category_label = "Slim fit jeans"
-            else:
-                category_label = "Straight fit jeans"
-        department = "Women" if is_women else "Men"
-
-        trigger = wait.until(EC.element_to_be_clickable(
-            (By.CSS_SELECTOR, "[data-testid='catalog-select-dropdown-input']")
-        ))
+    def _pick_category(self, driver, department: str, category: str):
+        """Open the category menu and click down through its levels."""
+        trigger = self._find_trigger(driver, "category")
         ActionChains(driver).move_to_element(trigger).perform()
         _human_delay(0.3, 0.6)
         ActionChains(driver).click(trigger).perform()
         _human_delay(0.8, 1.5)
 
-        for label in (department, "Clothing", "Jeans", category_label):
+        def row(label):
+            """Look the menu up afresh each time, as every level redraws it."""
             s = _xpath_str(label.strip().lower())
-            btn = wait.until(EC.presence_of_element_located((By.XPATH,
-                f"//div[@data-testid='catalog-select-dropdown-content']"
-                f"//div[@role='button' or @role='radio'][.//*[translate(normalize-space(.),"
-                f"'{string.ascii_uppercase}','{string.ascii_lowercase}')={s}]]"
-            )))
+
+            def find(d):
+                content = self._menu_content(d, self._find_trigger(d, "category"))
+                if content is None:
+                    return False
+                self._record_menu(d, "category", content)
+                found = content.find_elements(By.XPATH,
+                    f".//*[@role='button' or @role='radio'][descendant-or-self::*[translate(normalize-space(.),"
+                    f"'{string.ascii_uppercase}','{string.ascii_lowercase}')={s}]]")
+                return found[0] if found else False
+            return find
+
+        for label in (department, "Clothing", "Jeans", category):
+            try:
+                btn = WebDriverWait(driver, self._timeout, ignored_exceptions=[StaleElementReferenceException]
+                                    ).until(row(label))
+            except TimeoutException:
+                raise FormError(f"Category menu has no '{label}'")
             ActionChains(driver).move_to_element(btn).perform()
             _human_delay(0.2, 0.4)
             ActionChains(driver).click(btn).perform()
             _human_delay(0.8, 1.5)
         self._close_open_menus(driver)
 
-    def _select_via_search(self, driver, wait, trigger_selector: str, search_input_id: str, search_text: str):
-        """Open a search-based modal dropdown, type the search term, scroll to and click the result."""
-        wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, trigger_selector))).click()
-        _human_delay(0.8, 1.5)
-
-        search_input = wait.until(EC.element_to_be_clickable((By.ID, search_input_id)))
-        for char in search_text:
-            search_input.send_keys(char)
-            time.sleep(random.uniform(0.05, 0.12))
-        _human_delay(0.8, 1.5)
-
-        self._scroll_and_click(driver, wait, search_text)
-
-    def _select_dropdown_option(self, driver, wait, trigger_selector: str, option_text: str, scope: str = ""):
-        content = self._open_dropdown(driver, wait, trigger_selector)
-        self._scroll_and_click(driver, wait, option_text, extra=scope, root=content)
+    def _select_dropdown_option(self, driver, key: str, option_text: str):
+        content = self._open_dropdown(driver, key)
+        self._scroll_and_click(driver, key, option_text, root=content)
         _human_delay(0.5, 1.0)
         self._close_open_menus(driver)
 
-    def _scroll_and_click(self, driver, wait, text: str, extra: str = "", root=None):
-        """Find an element by visible text, scroll it into view, and click it.
-        extra: optional XPath prefix to scope the search (e.g. '//li[@role=\"tab\"]').
+    def _scroll_and_click(self, driver, key: str, text: str, root=None):
+        """Find an option by visible text, scroll it into view, and click it.
         root: optional element (the open menu) to search inside, so text elsewhere
         on the page (e.g. a select's current value) can't be clicked by mistake.
         Matching is case-insensitive and whitespace-normalised."""
-        prefix = extra or "//*"
-        if root is not None and prefix.startswith("/"):
-            prefix = "." + prefix
         search = root if root is not None else driver
         s = _xpath_str(text.strip().lower())
-        def _lc(expr):
-            return f"translate(normalize-space({expr}),'{string.ascii_uppercase}','{string.ascii_lowercase}')"
-        xpath = (f"{prefix}[self::span or self::button or self::li or @role='option' "
-                 f"or @role='button' or not(*)][{_lc('.')}={s}]")
+        xpath = (f"{'.' if root is not None else ''}//*[self::span or self::button or self::li or @role='option' "
+                 f"or @role='button' or not(*)][translate(normalize-space(.),"
+                 f"'{string.ascii_uppercase}','{string.ascii_lowercase}')={s}]")
 
         def _first_visible(d):
             for el in search.find_elements(By.XPATH, xpath):
@@ -707,7 +957,10 @@ class VintedDestination(Destination):
                     return el
             return False
 
-        element = wait.until(_first_visible)
+        try:
+            element = WebDriverWait(driver, self._timeout).until(_first_visible)
+        except TimeoutException:
+            raise FormError(f"{FIELDS[key].label} menu has no '{text}'")
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
         _human_delay(0.2, 0.4)
         element.click()
