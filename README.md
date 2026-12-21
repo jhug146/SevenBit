@@ -37,6 +37,9 @@ listing, reads every field back and leaves without uploading or saving a draft.
 - **Amber**: everything works, but Vinted has changed the form since the last good check.
 - **Red**: a field is broken. Vinted uploads are blocked until a check passes.
 
+If a field has been renamed, the check looks for it by its visible label, tries it out and offers **Apply fix**.
+That updates `vinted_form.py` and runs the check again. Nothing is changed without that click.
+
 Evidence for amber and red checks is saved in `vinted_checks/`. Field names live in
 `upload/destinations/vinted_form.py`; that is usually the only file to edit when Vinted renames something.
 

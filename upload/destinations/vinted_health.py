@@ -34,6 +34,7 @@ class FormCapture:
     menus: dict = field(default_factory=dict)       # key -> {"roles": [...], "options": [...]}
     problems: list = field(default_factory=list)
     fallbacks: list = field(default_factory=list)   # keys only found by their fallback
+    repairs: dict = field(default_factory=dict)     # key -> Field with new names that worked
     menu_html: dict = field(default_factory=dict)
     page_html: str = ""
     screenshot: bytes = b""
@@ -56,6 +57,7 @@ class HealthReport:
     problems: list = field(default_factory=list)
     changes: list = field(default_factory=list)
     folder: str = ""
+    repairs: dict = field(default_factory=dict)     # not saved: a new check works them out again
 
     def summary(self) -> str:
         if self.status is HealthStatus.GREEN:
@@ -127,7 +129,7 @@ class HealthStore:
         else:
             status = HealthStatus.AMBER if changes else HealthStatus.GREEN
 
-        report = HealthReport(status, now, list(capture.problems), changes)
+        report = HealthReport(status, now, list(capture.problems), changes, repairs=dict(capture.repairs))
         if status is not HealthStatus.GREEN:
             evidence = self.folder / now.strftime("%Y-%m-%d_%H%M%S")
             report.folder = str(evidence.resolve())

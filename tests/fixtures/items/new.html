@@ -13,9 +13,9 @@ const tid = (key, name) => broken.includes(key) ? 'renamed-' + key : name;
 const pid = (key, name) => broken.includes(key + '-id') ? 'other-' + key : name;
 
 function select(key, testid, id, options, multi) {
-  const box = add(`<button class="select-root" id="${pid(key, id)}" aria-haspopup="menu" aria-expanded="false"
+  const box = add(`<label for="${pid(key, id)}">${broken.includes(key + '-label') ? 'Other' : key}</label><button class="select-root" id="${pid(key, id)}" aria-haspopup="menu" aria-expanded="false"
     aria-controls="menu-${key}" data-testid="${tid(key, testid)}"></button>`);
-  const button = box.firstChild, chosen = new Set(key === 'colour' ? ['Black'] : []);
+  const button = box.querySelector('button'), chosen = new Set(key === 'colour' ? ['Black'] : []);
   let menu, scrim;
   const show = () => button.textContent = [...chosen].join(', ');
   const close = () => { if (menu) { menu.remove(); scrim.remove(); menu = null; button.setAttribute('aria-expanded', 'false'); } };
@@ -47,7 +47,7 @@ if (q.get('login')) {
   form.textContent = 'Log in';
 } else {
   add(`<input type="file" multiple data-testid="${tid('photos', 'add-photos-input')}">`);
-  add(`<input id="title" data-testid="${tid('title', 'title--input')}">`);
+  add(`<label for="${pid('title', 'title')}">Title</label><input id="${pid('title', 'title')}" data-testid="${tid('title', 'title--input')}">`);
   add(`<textarea id="description" data-testid="description--input"></textarea>`);
   add(`<input id="price" data-testid="price-input--input" onchange="this.value = '£' + Number(this.value).toFixed(2)">`);
   const box = add(`<button class="select-root" id="category" aria-expanded="false" aria-controls="menu-category"

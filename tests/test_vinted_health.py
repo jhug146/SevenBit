@@ -2,7 +2,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from upload.destinations.vinted_form import shows_only_option, shows_option, text_matches
+from upload.destinations import vinted_form
+from upload.destinations.vinted_form import (
+    FIELDS, Field, FormError, save_fields, shows_only_option, shows_option, text_matches,
+)
 from upload.destinations.vinted_health import FormCapture, HealthStatus, HealthStore, compare_snapshots
 
 NOW = datetime(2026, 12, 21, 9, 0, 0)
@@ -72,6 +75,28 @@ def test_fallback_stays_amber_until_fixed(tmp_path):
     store = HealthStore(tmp_path)
     for day in range(2):
         assert store.record(make_capture(fallbacks=["size"]), NOW + timedelta(days=day)).status is HealthStatus.AMBER
+
+
+def test_save_fields_changes_only_that_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(vinted_form, "FIELDS", dict(FIELDS))
+    copy = tmp_path / "form.py"
+    with open(vinted_form.__file__, "rb") as f:
+        original = f.read()
+    copy.write_bytes(original)
+    save_fields({"size": Field("Size", "[data-testid='new-size']", "#new")}, copy)
+    old, new = original.splitlines(), copy.read_bytes().splitlines()
+    changed = [b for a, b in zip(old, new) if a != b]
+    assert len(old) == len(new)
+    assert changed == [b'    "size":        Field("Size", "[data-testid=\'new-size\']", "#new"),']
+    assert vinted_form.FIELDS["size"].fallback == "#new"
+
+
+def test_save_fields_leaves_an_unfamiliar_file_alone(tmp_path):
+    copy = tmp_path / "form.py"
+    copy.write_text("FIELDS = {}")
+    with pytest.raises(FormError):
+        save_fields({"size": FIELDS["size"]}, copy)
+    assert copy.read_text() == "FIELDS = {}"
 
 
 def test_compare_lists_option_changes():
