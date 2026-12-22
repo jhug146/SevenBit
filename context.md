@@ -52,7 +52,7 @@
 
 &#x20; - Parcel is always Medium.
 
-\- She is aware that automating Vinted is against their terms. Stop if Vinted shows any warning. No fake pauses or tricks to disguise the automation.
+\- She is aware that automating Vinted is against their terms. Stop if Vinted shows any warning.
 
 
 
