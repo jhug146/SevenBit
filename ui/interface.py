@@ -12,6 +12,7 @@ class AppActions:
     change_upload_mode: Callable
     get_status: Callable
     check_vinted: Callable
+    convert_skus: Callable
 
 
 class BaseUI(ABC):

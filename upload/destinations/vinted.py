@@ -14,7 +14,6 @@ from upload.destinations.sku_codec import encode_sku
 import tempfile
 
 from PIL import Image
-import undetected_chromedriver as uc
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -386,6 +385,7 @@ class VintedDestination(Destination):
                     pass
                 self._driver = None
         if self._driver is None:
+            import undetected_chromedriver as uc  # slow to load, so only when Chrome is needed
             profile_path = pathlib.Path(self._profile_dir).resolve()
             profile_path.mkdir(parents=True, exist_ok=True)
             options = uc.ChromeOptions()

@@ -10,6 +10,7 @@ from ui.tkinter import UI, UploadDisplay
 from ui.tkinter.utils import import_file
 from ui.tkinter.account_dialog import AccountDialog
 from ui.tkinter.item_type_dialog import ItemTypeDialog
+from ui.tkinter.sku_converter_dialog import SkuConverterDialog
 from ui.tkinter.upload_mode_dialog import UploadModeDialog
 from ui.tkinter.vinted_check_dialog import VintedCheckDialog
 from upload.destinations import EbayImageStore, EbaySiteDestination, WebsiteDestination, VintedDestination, SITES
@@ -84,6 +85,7 @@ class App:
             change_upload_mode=upload_mode_dialog.show,
             get_status=functools.partial(ui.update_title, item_type.accounts),
             check_vinted=vinted_check_dialog.show,
+            convert_skus=SkuConverterDialog(ui.window).show,
         ))
 
         self.ui = ui

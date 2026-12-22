@@ -2,6 +2,7 @@ import re
 import html as html_lib
 import requests
 import functools
+import threading
 
 from upload.models.item import Item
 
@@ -30,11 +31,33 @@ class ItemGenerator:
     def __init__(self, translation_config, accounts):
         self.translation_config = translation_config
         self.accounts = accounts
-        self.rates = requests.get(
-            f"https://api.fastforex.io/fetch-multi?from=USD&to=EUR,AUD,GBP&api_key={accounts.fastforex_api_key}",
-            headers={"Accept": "application/json"}
-        ).json()["results"]
-        self.usd_rate = 1 / self.rates["GBP"]
+        self._rates = None
+        self._rates_lock = threading.Lock()
+        # Fetched in the background so a slow connection doesn't delay the window opening
+        threading.Thread(target=self._preload_rates, daemon=True).start()
+
+    def _preload_rates(self):
+        try:
+            self._get_rates()
+        except RuntimeError:
+            pass  # tried again when a price is converted
+
+    def _get_rates(self):
+        """Exchange rates from USD. Waits for a fetch in progress, and retries if the last one failed."""
+        with self._rates_lock:
+            if self._rates is None:
+                try:
+                    rates = requests.get(
+                        "https://api.fastforex.io/fetch-multi?from=USD&to=EUR,AUD,GBP"
+                        f"&api_key={self.accounts.fastforex_api_key}",
+                        headers={"Accept": "application/json"}, timeout=15
+                    ).json()["results"]
+                except (requests.RequestException, ValueError, KeyError):
+                    # The original error can contain the API key, so it isn't passed on
+                    raise RuntimeError("Could not get exchange rates. Check the internet connection "
+                                       "and try again.") from None
+                self._rates = rates
+            return self._rates
 
     def generate(self, translated_dict, country_index, gt_code, original_item):
         country_code = self.translation_config.country_codes[country_index]
@@ -67,10 +90,12 @@ class ItemGenerator:
     def _currency_change(self, amount, currency):
         if currency == "GBP":
             return str(amount)
-        elif currency == "USD":
-            return str(round(self.usd_rate * amount, 2))
+        rates = self._get_rates()
+        usd_rate = 1 / rates["GBP"]
+        if currency == "USD":
+            return str(round(usd_rate * amount, 2))
         else:
-            return str(round(self.rates[currency] * amount * self.usd_rate, 2))
+            return str(round(rates[currency] * amount * usd_rate, 2))
 
     def _get_val(self, item, country_num, component):
         if not component:

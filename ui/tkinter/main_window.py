@@ -88,9 +88,10 @@ class UI(BaseUI):
             ("#123f69", "Upload Mode", actions.change_upload_mode, 305, 0),
             ("#148920", "Get Status",  actions.get_status,      305,  50),
             ("#0f7a80", "Check Vinted", actions.check_vinted,  455,   0),
+            ("#133e72", "Convert SKU", actions.convert_skus,   455,  50),
         )
         for bg, text, cmd, x, y in button_details:
-            tk.Button(self.options_frame, font=self.big_font, bg=bg, fg="white", width=10,
+            tk.Button(self.options_frame, font=self.big_font, bg=bg, fg="white", width=10, padx=4, pady=3,
                       text=text, relief="ridge", command=cmd).place(x=x, y=y)
 
     def set_upload_attr(self, upload):

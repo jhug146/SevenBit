@@ -72,6 +72,7 @@ class WebApp:
             change_upload_mode=lambda: None,    # handled directly by view
             get_status=functools.partial(ui.update_title, item_type.accounts),
             check_vinted=lambda: None,          # no button yet; the daily check still runs before uploads
+            convert_skus=lambda: None,          # desktop only
         ))
 
         self.ui = ui

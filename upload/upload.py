@@ -47,7 +47,11 @@ class Upload:
         self.items_thread.start()
 
     def upload_items_thread(self, en_listings):
-        listings = self.translator.translate(en_listings)
+        try:
+            listings = self.translator.translate(en_listings)
+        except RuntimeError as e:  # no exchange rates
+            self.on_error(f"Nothing was uploaded. {e}")
+            return
         self.display = self.make_display(listings, self)
 
         for self.listing_number, item_batch in enumerate(listings, 1):
