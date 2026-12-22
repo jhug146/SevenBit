@@ -42,6 +42,9 @@ FIELDS = {
     "draft":       Field("Save draft button", "[data-testid='upload-form-save-draft-button']"),
 }
 
+# The fields that open a menu
+MENU_KEYS = ("category", "brand", "size", "condition", "colour", "material")
+
 # Any one of these on the page means the sell form is showing, so we're logged in
 FORM_MARKERS = ("photos", "title", "description", "category")
 

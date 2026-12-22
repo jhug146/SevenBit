@@ -124,6 +124,50 @@ def test_upload_checks_once_a_day_then_uploads(dest, batch, driver):
     assert dest.messages == []
 
 
+@pytest.mark.parametrize("style, category", [("Straight", "Straight fit jeans"), ("Skinny", "Skinny jeans")])
+@pytest.mark.parametrize("broken", ["", "category-escape"])
+def test_category_already_filled_in_by_vinted(dest, batch, driver, style, category, broken):
+    dest.check_form()
+    batch.original["IS_Style"] = style
+    dest._SELL_URL = f"{FORM}?prefilled={category}&break={broken}"
+    result = upload(dest, batch)
+    assert result.status is UploadStatus.SUCCESS, result.message
+
+
+def test_older_style_menus_pass_the_check(dest):
+    dest._SELL_URL = FORM + "?style=old"
+    report = dest.check_form()
+    assert report.status is HealthStatus.GREEN, report.summary()
+
+
+@pytest.mark.parametrize("prefilled", ["", "Straight fit jeans", "Slim fit jeans"])
+def test_older_style_menus_upload(dest, batch, prefilled):
+    dest._check_before_upload = lambda: ""
+    dest._SELL_URL = f"{FORM}?style=old&prefilled={prefilled}"
+    result = upload(dest, batch)
+    assert result.status is UploadStatus.SUCCESS, result.message
+
+
+def test_slow_closing_category_is_not_reopened(dest, driver):
+    driver.get(FORM + "?break=category-slow,category-escape")
+    driver.execute_script("""
+        window.opens = 0;
+        document.getElementById('category').addEventListener('click', () => window.opens++);""")
+    dest._pick_category(driver, "Men", "Straight fit jeans")
+    assert driver.execute_script("return window.opens") == 1
+    assert not driver.find_element("id", "menu-category").is_displayed()
+
+
+def test_check_catches_category_menu_that_stays_open(dest):
+    dest._SELL_URL = FORM + "?break=category-stuck"
+    report = dest.check_form()
+    assert report.status is HealthStatus.RED
+    assert "Category menu would not close" in report.summary()
+    progress = (dest._health.folder / "progress.log").read_text(encoding="utf-8")
+    assert "category: choosing Straight fit jeans" in progress
+    assert "check category: Category menu would not close" in progress
+
+
 def test_red_check_blocks_upload(dest, batch, driver):
     dest._SELL_URL = FORM + "?break=size,size-id"
     result = upload(dest, batch)

@@ -23,7 +23,7 @@ from selenium.common.exceptions import StaleElementReferenceException, TimeoutEx
 
 from upload.destinations.base import Destination
 from upload.destinations.vinted_form import (
-    FIELDS, FORM_MARKERS, FormError, describe_field, discover_field, find_field, find_now, name_field,
+    FIELDS, FORM_MARKERS, MENU_KEYS, FormError, describe_field, discover_field, find_field, find_now, name_field,
     read_options, read_value, save_fields, set_value, shows_only_option, shows_option, text_matches,
 )
 from upload.destinations.vinted_health import FormCapture, HealthReport, HealthStatus, HealthStore
@@ -257,7 +257,7 @@ def _move_to(driver, element):
     (avoids 'move target out of bounds')."""
     _offscreen_js = (
         "const r = arguments[0].getBoundingClientRect();"
-        "const m = 60;"
+        "const m = 140;"  # Vinted's header covers the top 120px or so
         "if (r.top < m) return r.top - m - Math.random() * 80;"
         "if (r.bottom > window.innerHeight - m) return r.bottom - window.innerHeight + m + Math.random() * 80;"
         "return 0;"
@@ -428,10 +428,12 @@ class VintedDestination(Destination):
                 blocked = f"form check could not finish, so nothing was uploaded: {e}"
             if blocked:
                 return UploadResult(UploadStatus.FAILURE, message=f"Vinted: {blocked}")
+            self._log_step(f"=== upload {item.sku} ===")
             try:
                 result = self._do_upload(item, images)
             except Exception as e:
                 result = UploadResult(UploadStatus.FAILURE, message=f"Vinted: {e}")
+            self._log_step(f"upload result: {result.message}")
             self._upload_count += 1
             if self._upload_count >= self._next_long_pause_at:
                 _human_delay(300, 600)  # 5–10 min break every few items
@@ -444,6 +446,16 @@ class VintedDestination(Destination):
     def _notify(self, message: str):
         if self._display:
             self._display.push_error(message, "")
+
+    def _log_step(self, message: str):
+        """Add a line to vinted_checks/progress.log straight away, so that a run which
+        freezes or is closed part-way still shows where it got to."""
+        try:
+            self._health.folder.mkdir(parents=True, exist_ok=True)
+            with open(self._health.folder / "progress.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}\n")
+        except OSError:
+            pass
 
     # ── Health check ──────────────────────────────────────────────────────────
 
@@ -484,6 +496,7 @@ class VintedDestination(Destination):
     def _run_health_check(self, notify) -> HealthReport:
         """Fill in a made-up listing, reading every field back, then leave the page.
         Adds no photos and never presses Upload or Save draft."""
+        self._log_step("=== form check ===")
         self.ensure_browser()
         driver = self._driver
         self._open_form(driver, notify)
@@ -497,6 +510,7 @@ class VintedDestination(Destination):
         def attempt(key, action):
             """Run one step, retrying once so a slow page isn't reported as a change."""
             for retry in (False, True):
+                self._log_step(f"check {key}: {'retrying' if retry else 'start'}")
                 try:
                     problem = action()
                 except FormError as e:
@@ -504,6 +518,8 @@ class VintedDestination(Destination):
                 except Exception as e:
                     problem = f"{FIELDS[key].label} failed: {type(e).__name__}"
                     log.warning("Vinted check: %s failed", key, exc_info=True)
+                    self._log_step(f"check {key}: {type(e).__name__}: {str(e)[:300]}")
+                self._log_step(f"check {key}: {problem or 'ok'}")
                 if not problem:
                     if key in self._renamed:
                         capture.repairs[key] = FIELDS[key]
@@ -526,7 +542,7 @@ class VintedDestination(Destination):
             return self._check_dropdown(driver, key, value, only=True)
 
         def category():
-            self._pick_category(driver, "Men", "Straight fit jeans")
+            self._pick_category(driver, "Men", "Straight fit jeans", force=True)
             return self._check_category(driver, "Straight fit jeans")
 
         def condition():
@@ -846,17 +862,56 @@ class VintedDestination(Destination):
         except Exception:
             pass
 
-    _OPEN_TRIGGER_CSS = "button.select-root[aria-expanded='true'], [aria-haspopup='menu'][aria-expanded='true']"
+    def _open_menus(self, driver) -> list:
+        """Which of the form's menus are open. Vinted has two styles, and an account can
+        get either: newer boxes report aria-expanded, while older ones report nothing and
+        just add a '...-content' element to the page while they're open."""
+        boxes = [[key, FIELDS[key].selector, FIELDS[key].fallback] for key in MENU_KEYS]
+        return driver.execute_script("""
+            const visible = e => !!e && e.getClientRects().length > 0;
+            return arguments[0].filter(([key, selector, fallback]) => {
+                const e = document.querySelector(selector) || (fallback && document.querySelector(fallback));
+                if (!e) return false;
+                const box = e.closest('[aria-expanded]')
+                    || (e.parentElement && e.parentElement.querySelector('[aria-expanded]')) || e;
+                if (box.getAttribute('aria-expanded') === 'true') return true;
+                const id = box.getAttribute('aria-controls');
+                if (id && visible(document.getElementById(id))) return true;
+                const testid = e.getAttribute('data-testid') || '';
+                return testid.endsWith('-input') && visible(document.querySelector(
+                    `[data-testid='${testid.replace(/-input$/, '-content')}']`));
+            }).map(([key]) => key);
+        """, boxes) or []
 
-    def _close_open_menus(self, driver):
-        """Press Escape until no select menu is open. The new 'bloom' selects are
-        modal menus: while one is open, a click anywhere else only closes it and
-        does NOT reach the element clicked — which made later fields get skipped."""
-        for _ in range(4):
-            if not driver.find_elements(By.CSS_SELECTOR, self._OPEN_TRIGGER_CSS):
-                return
+    def _close_open_menus(self, driver) -> list:
+        """Close every open menu, returning any that refuse. A menu left open covers the
+        fields below it, or swallows the next click, so later fields get skipped."""
+        def closed():
+            try:
+                WebDriverWait(driver, 1.5, poll_frequency=0.1).until(lambda d: not self._open_menus(d))
+                return True
+            except TimeoutException:
+                return False
+
+        for _ in range(2):
+            if not self._open_menus(driver):
+                return []
             ActionChains(driver).send_keys(Keys.ESCAPE).perform()
-            _human_delay(0.3, 0.6)
+            if closed():
+                return []
+            # Older menus ignore Escape, but close when something outside them is clicked
+            driver.execute_script("""
+                for (const type of ['mousedown', 'mouseup', 'click'])
+                    document.body.dispatchEvent(new MouseEvent(type, {bubbles: true}));
+            """)
+            if closed():
+                return []
+            # Last resort: click the box itself. Only if still open, or this would reopen it
+            for key in self._open_menus(driver):
+                driver.execute_script("arguments[0].click();", self._find_trigger(driver, key))
+            if closed():
+                return []
+        return self._open_menus(driver)
 
     def _find_trigger(self, driver, key: str):
         """The element that opens a menu and reports aria-expanded. The usual name is
@@ -889,17 +944,21 @@ class VintedDestination(Destination):
             self._capture.add_menu(key, read_options(driver, content), content.get_attribute("outerHTML"))
 
     def _open_dropdown(self, driver, key: str):
-        """Click a select trigger until it reports aria-expanded=true.
+        """Click a select trigger until its menu is open.
         Returns the open menu's content element, or None if it can't be located."""
+        self._log_step(f"{key}: closing other menus")
         self._close_open_menus(driver)
         for _ in range(3):
+            self._log_step(f"{key}: looking for the box")
             trigger = self._find_trigger(driver, key)
+            self._log_step(f"{key}: scrolling to it")
             _move_to(driver, trigger)
+            self._log_step(f"{key}: clicking it")
             _human_delay(0.3, 0.6)
             ActionChains(driver).click(trigger).perform()
             try:
                 WebDriverWait(driver, 4).until(
-                    lambda d: self._find_trigger(d, key).get_attribute("aria-expanded") == "true")
+                    lambda d: key in self._open_menus(d))
                 break
             except TimeoutException:
                 self._close_open_menus(driver)
@@ -952,13 +1011,15 @@ class VintedDestination(Destination):
             # The menu stays open after a choice; it must be closed or the next click is swallowed
             self._close_open_menus(driver)
 
-    def _pick_category(self, driver, department: str, category: str):
-        """Open the category menu and click down through its levels."""
-        trigger = self._find_trigger(driver, "category")
-        ActionChains(driver).move_to_element(trigger).perform()
-        _human_delay(0.3, 0.6)
-        ActionChains(driver).click(trigger).perform()
-        _human_delay(0.8, 1.5)
+    def _pick_category(self, driver, department: str, category: str, force: bool = False):
+        """Open the category menu and click down through its levels.
+        force: do it even if Vinted has already filled in the right category."""
+        # Vinted often fills this in from the photos. "Skinny jeans" exists under both
+        # Men and Women, so that one always has to be chosen properly.
+        if not force and category != "Skinny jeans" and shows_option(
+                category, read_value(driver, self._find(driver, "category"))):
+            return
+        self._open_dropdown(driver, "category")
 
         def row(label):
             """Look the menu up afresh each time, as every level redraws it."""
@@ -976,16 +1037,22 @@ class VintedDestination(Destination):
             return find
 
         for label in (department, "Clothing", "Jeans", category):
+            self._log_step(f"category: choosing {label}")
             try:
                 btn = WebDriverWait(driver, self._timeout, ignored_exceptions=[StaleElementReferenceException]
                                     ).until(row(label))
             except TimeoutException:
                 raise FormError(f"Category menu has no '{label}'")
+            # Centre it, or the "Find a category" box can cover it and take the click
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
             ActionChains(driver).move_to_element(btn).perform()
             _human_delay(0.2, 0.4)
             ActionChains(driver).click(btn).perform()
             _human_delay(0.8, 1.5)
-        self._close_open_menus(driver)
+        self._log_step("category: closing the menu")
+        if "category" in self._close_open_menus(driver):
+            raise FormError("Category menu would not close")
+        self._log_step("category: menu closed")
 
     def _select_dropdown_option(self, driver, key: str, option_text: str):
         content = self._open_dropdown(driver, key)

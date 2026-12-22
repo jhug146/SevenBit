@@ -7,24 +7,34 @@
 <script>
 const q = new URLSearchParams(location.search), broken = (q.get('break') || '').split(',');
 const form = document.getElementById('form');
+// style=old copies the boxes Vinted still shows some accounts (seen 22 Dec 2026): a read-only
+// input with no aria-expanded, whose menu ignores Escape and closes on a click outside it
+const old = q.get('style') === 'old';
+const setText = (e, t) => old ? e.value = t : e.textContent = t, getText = e => old ? e.value : e.textContent;
+const expand = (e, open) => old || e.setAttribute('aria-expanded', String(open));
+const trigger_html = (id, key, testid) => old ? `<input readonly class="select-root" id="${id}" data-testid="${testid}">`
+  : `<button class="select-root" id="${id}" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-${key}" data-testid="${testid}"></button>`;
+const onOutside = (box, close) => old && document.addEventListener('mousedown', e => box.contains(e.target) || close());
+const onEscape = close => old || document.addEventListener('keydown', e => e.key === 'Escape' && close());
+const dress = (menu, testid) => old && (menu.dataset.testid = testid.replace('-input', '-content'),
+  menu.style.position = 'absolute');
 window.pressed = [];
 function add(html) { const d = document.createElement('div'); d.innerHTML = html; form.append(d); return d; }
 const tid = (key, name) => broken.includes(key) ? 'renamed-' + key : name;
 const pid = (key, name) => broken.includes(key + '-id') ? 'other-' + key : name;
 
 function select(key, testid, id, options, multi) {
-  const box = add(`<label for="${pid(key, id)}">${broken.includes(key + '-label') ? 'Other' : key}</label><button class="select-root" id="${pid(key, id)}" aria-haspopup="menu" aria-expanded="false"
-    aria-controls="menu-${key}" data-testid="${tid(key, testid)}"></button>`);
-  const button = box.querySelector('button'), chosen = new Set(key === 'colour' ? ['Black'] : []);
+  const box = add(`<label for="${pid(key, id)}">${broken.includes(key + '-label') ? 'Other' : key}</label>${trigger_html(pid(key, id), key, tid(key, testid))}`);
+  const button = box.querySelector('.select-root'), chosen = new Set(key === 'colour' ? ['Black'] : []);
   let menu, scrim;
-  const show = () => button.textContent = [...chosen].join(', ');
-  const close = () => { if (menu) { menu.remove(); scrim.remove(); menu = null; button.setAttribute('aria-expanded', 'false'); } };
-  document.addEventListener('keydown', e => e.key === 'Escape' && close());
+  const show = () => setText(button, [...chosen].join(', '));
+  const close = () => { if (menu) { menu.remove(); scrim.remove(); menu = null; expand(button, false); } };
+  onEscape(close); onOutside(box, close);
   button.onclick = () => {
     if (menu) return close();
-    button.setAttribute('aria-expanded', 'true');
-    scrim = document.createElement('div'); scrim.className = 'scrim'; scrim.onclick = close; box.append(scrim);
-    menu = document.createElement('div'); menu.className = 'menu'; menu.id = 'menu-' + key; box.append(menu);
+    expand(button, true);
+    scrim = document.createElement('div'); scrim.className = 'scrim'; scrim.onclick = close; old || box.append(scrim);
+    menu = document.createElement('div'); menu.className = 'menu'; menu.id = 'menu-' + key; dress(menu, testid); box.append(menu);
     options.forEach(name => {
       const o = document.createElement('div');
       o.setAttribute('role', multi ? 'checkbox' : 'radio'); o.setAttribute('aria-label', name);
@@ -50,19 +60,23 @@ if (q.get('login')) {
   add(`<label for="${pid('title', 'title')}">Title</label><input id="${pid('title', 'title')}" data-testid="${tid('title', 'title--input')}">`);
   add(`<textarea id="description" data-testid="description--input"></textarea>`);
   add(`<input id="price" data-testid="price-input--input" onchange="this.value = '£' + Number(this.value).toFixed(2)">`);
-  const box = add(`<button class="select-root" id="category" aria-expanded="false" aria-controls="menu-category"
-    data-testid="catalog-select-dropdown-input"></button><div id="menu-category" class="menu" hidden></div>`);
+  const box = add(`${trigger_html('category', 'category', 'catalog-select-dropdown-input')}<div id="menu-category" class="menu" hidden></div>`);
   const [trigger, menu] = box.children;
+  dress(menu, 'catalog-select-dropdown-input');
+  const stuck = broken.includes('category-stuck'), shut = () => { if (!stuck) { menu.hidden = true; expand(trigger, false); } };
+  onOutside(box, shut); broken.includes('category-escape') || onEscape(shut);
   const levels = [['Women', 'Men'], ['Shoes', 'Clothing'], ['Tops', 'Jeans'],
     ['Skinny jeans', 'Slim fit jeans', 'Straight fit jeans']];
   const draw = n => { menu.replaceChildren(...levels[n].map(name => {
     const row = document.createElement('div'); row.setAttribute('role', n < 3 ? 'button' : 'radio');
     row.innerHTML = `<span>${name}</span>`;
     row.onclick = () => { if (n < 3) return draw(n + 1);
-      trigger.textContent = name; menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); if (!window.restDrawn) { window.restDrawn = true; rest(); } };
+      if (getText(trigger) === name || stuck) {
+        setText(trigger, name); return draw(0); }  // chosen, but back to the start and still open
+      setText(trigger, name); setTimeout(() => menu.hidden = true, broken.includes('category-slow') ? 700 : 0); expand(trigger, false); if (!window.restDrawn) { window.restDrawn = true; rest(); } };
     return row; })); };
-  trigger.onclick = () => { menu.hidden = false; trigger.setAttribute('aria-expanded', 'true'); draw(0); };
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); } });
+  trigger.onclick = () => { menu.hidden = !menu.hidden && !stuck; expand(trigger, !menu.hidden); draw(0); };
+  if (q.get('prefilled')) { setText(trigger, q.get('prefilled')); window.restDrawn = true; setTimeout(rest); }
 }
 function rest() {
   select('brand', 'brand-select-dropdown-input', 'brand', ["Levi's", 'Lee', 'Wrangler']);
