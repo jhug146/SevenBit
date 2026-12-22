@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import re
 
 _MOD   = 1_000_000
