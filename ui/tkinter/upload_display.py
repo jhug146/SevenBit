@@ -13,9 +13,11 @@ class UploadDisplay(BaseUploadDisplay):
         """
         self.ui = ui
         self.upload = upload
+        self.listings = listings
         self.win = tk.Toplevel(self.ui.window)
         self.win.geometry("400x400")
         self.win.title("Upload Progress")
+        self.win.protocol("WM_DELETE_WINDOW", self.stop_upload)
         self.win.iconphoto(False, tk.PhotoImage(file="images/icon.png"))
 
         self.errors_frame = tk.Frame(self.win, width=self.ui.scrw*0.6, height=self.ui.scrh)
@@ -71,7 +73,7 @@ class UploadDisplay(BaseUploadDisplay):
             tk.Message(self.scroll_frame, width=self.ui.scrw*0.59, text=message, font=self.ui.console_font, bg="black", fg="white", anchor="w").grid(row=self.row_count, column=0)
             self.row_count += 1
         except (tk.TclError, RuntimeError):
-            print("Error printing message")
+            print(f"Progress window closed, so not shown there: {message.strip()}")
 
     def stop_upload(self):
         """
@@ -79,9 +81,13 @@ class UploadDisplay(BaseUploadDisplay):
         :return: None
         """
         self.upload.set_upload(True)  # This causes the upload to stop
-        self.win.destroy()
-        self.upload.upload_begin = self.ui.item_list.items[self.upload.listing_number].sku
-        del self
+        # Start next time from the item after this one, unless this is the last
+        if self.upload.listing_number < len(self.listings):
+            self.upload.upload_begin = self.listings[self.upload.listing_number].sku
+        try:
+            self.win.destroy()
+        except (tk.TclError, RuntimeError):  # the whole app has been closed
+            pass
 
     def recolour(self):
         """
@@ -92,19 +98,13 @@ class UploadDisplay(BaseUploadDisplay):
         Waiting / Other : Black
         :return: None
         """
-        for i,label in enumerate(self.status_labels):
-            try:
-                status = UploadStatus(self.status_vars[i].get())
-                if status == UploadStatus.SUCCESS:
-                    label.configure(fg="green")
-                elif status == UploadStatus.WARNING:
-                    label.configure(fg="orange")
-                elif status == UploadStatus.FAILURE:
-                    label.configure(fg="red")
-            except ValueError:
-                label.configure(fg="black")
-            except tk.TclError:
-                self.stop_upload()
+        colours = {
+            UploadStatus.SUCCESS.value: "green",
+            UploadStatus.WARNING.value: "orange",
+            UploadStatus.FAILURE.value: "red",
+        }
+        for var, label in zip(self.status_vars, self.status_labels):
+            label.configure(fg=colours.get(var.get(), "black"))
 
     def set_item_status(self, item_num, status: UploadStatus):
         """
@@ -115,9 +115,9 @@ class UploadDisplay(BaseUploadDisplay):
         """
         try:
             self.status_vars[item_num].set(status.value)
-        except RuntimeError:
+            self.recolour()
+        except (tk.TclError, RuntimeError):  # the window has been closed
             self.stop_upload()
-        self.recolour()
 
 
 class ScrollableFrame(tk.Frame):

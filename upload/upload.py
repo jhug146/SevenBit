@@ -70,11 +70,17 @@ class Upload:
         except RuntimeError as e:  # no exchange rates
             self.on_error(f"Nothing was uploaded. {e}")
             return
+        self.listing_number = 0
         self.display = self.make_display(listings, self)
+        try:
+            self._upload_listings(listings, delay_minutes)
+        finally:
+            # A stop during the last item must not carry over and stop the next upload
+            self.stop_upload = False
 
+    def _upload_listings(self, listings, delay_minutes):
         for self.listing_number, item_batch in enumerate(listings, 1):
             if self.stop_upload:
-                self.stop_upload = False
                 self.on_error(f"Upload stopped on this SKU: {item_batch.sku}")
                 break
 
