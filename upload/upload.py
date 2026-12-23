@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -18,6 +20,22 @@ def chunkstring(string, length):
     return (string[0+i:length+i] for i in range(0, len(string), length))
 
 SKU_LENGTH = 9
+MAX_DELAY_MINUTES = 24 * 60
+
+
+def parse_delay(raw: str) -> float:
+    """Turn what the user typed into a number of minutes. Blank means no delay.
+    Raises ValueError with a message to show them."""
+    text = raw.strip()
+    if not text:
+        return 0.0
+    # Stricter than float(), which also takes "nan", "inf", "1e5" and "1_0"
+    if not re.fullmatch(r"[0-9]+(\.[0-9]*)?|\.[0-9]+", text):
+        raise ValueError("Enter the delay as a number of minutes, such as 5 or 1.5")
+    minutes = float(text)
+    if minutes > MAX_DELAY_MINUTES:
+        raise ValueError(f"The delay can't be more than {MAX_DELAY_MINUTES} minutes (24 hours)")
+    return minutes
 
 
 class Upload:
@@ -42,11 +60,11 @@ class Upload:
             dest.update_connection()
         self.upload_mode.apply_allowed_destinations(self.accounts.allowed_destinations)
 
-    def upload_items(self, en_listings):
-        self.items_thread = threading.Thread(target=self.upload_items_thread, args=(en_listings,))
+    def upload_items(self, en_listings, delay_minutes=0.0):
+        self.items_thread = threading.Thread(target=self.upload_items_thread, args=(en_listings, delay_minutes))
         self.items_thread.start()
 
-    def upload_items_thread(self, en_listings):
+    def upload_items_thread(self, en_listings, delay_minutes=0.0):
         try:
             listings = self.translator.translate(en_listings)
         except RuntimeError as e:  # no exchange rates
@@ -72,6 +90,24 @@ class Upload:
             worst_error = self._process_feedback(feedback, item_batch.sku)
             self.display.set_item_status(self.listing_number - 1, worst_error)
             self.on_tick()
+
+            if delay_minutes and self.listing_number < len(listings):
+                if not self._wait_before(listings[self.listing_number].sku, delay_minutes):
+                    return
+
+    def _wait_before(self, next_sku, minutes) -> bool:
+        """Pause between items, ending early if Stop Upload is pressed.
+        Returns False if the app was closed, as this thread would otherwise carry on uploading."""
+        self.display.push_error(f"Waiting {minutes:g} minute{'' if minutes == 1 else 's'} before this item", next_sku)
+        end = time.monotonic() + minutes * 60
+        while not self.stop_upload:
+            if not threading.main_thread().is_alive():
+                return False
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.5))
+        return True
 
     def _enabled_dests(self, item_batch):
         return [
@@ -135,21 +171,21 @@ class Upload:
         else:
             self.on_request_options(self, self.upload_begin)
 
-    def upload_all(self):
-        self.upload_items(self.item_list.items)
+    def upload_all(self, delay_minutes=0.0):
+        self.upload_items(self.item_list.items, delay_minutes)
 
-    def upload_skus(self, raw: str):
+    def upload_skus(self, raw: str, delay_minutes=0.0):
         if "," in raw:
             skus = [x.strip().upper() for x in raw.split(",")]
         else:
             skus = [x for x in chunkstring(raw.strip(), SKU_LENGTH)]
         items = [item for item in self.item_list.items if item.sku.upper() in skus]
         if items:
-            self.upload_items(items)
+            self.upload_items(items, delay_minutes)
         else:
             self.on_error("None of these SKUs were found")
 
-    def upload_from(self, start: str, end: str = ""):
+    def upload_from(self, start: str, end: str = "", delay_minutes=0.0):
         start_point = None
         end_point = None
         for i, item in enumerate(self.item_list.items):
@@ -167,6 +203,6 @@ class Upload:
             return
 
         if end_point is not None:
-            self.upload_items(self.item_list.items[start_point : end_point + 1])
+            self.upload_items(self.item_list.items[start_point : end_point + 1], delay_minutes)
         else:
-            self.upload_items(self.item_list.items[start_point:])
+            self.upload_items(self.item_list.items[start_point:], delay_minutes)

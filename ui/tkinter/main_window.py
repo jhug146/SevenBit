@@ -10,6 +10,7 @@ from PIL.ImageTk import PhotoImage
 
 from ui.interface import BaseUI, AppActions
 from .upload_display import ScrollableFrame
+from .upload_options_dialog import UploadOptionsDialog
 from .utils import display_error
 
 
@@ -35,6 +36,7 @@ class UI(BaseUI):
         self.item_list = item_list
         self.upload_type = 0
         self.window = tk.Tk()
+        self.upload_options = UploadOptionsDialog(self.window)
         self.scrw, self.scrh = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
         self.window.geometry(f"{int(self.scrw * 0.8)}x{int(self.scrh * 0.8)}")
         self.window.iconphoto(False, PhotoImage(file="images/icon.png"))
@@ -371,50 +373,8 @@ class UI(BaseUI):
         self.show_errors(image_errors)
 
     def get_options(self, upload_obj, start=""):
-        """
-        Brings up a menu with the different upload options which are:
-        normal - Starts from the first item in the file
-        specific - Uploads only the specified SKUs
-        start_point - Starts from the specified SKU
-        :param upload_obj: Upload object
-        :param start: string
-        :return: None
-        """
-        self.options_win = tk.Toplevel(self.window)
-        self.options_win.geometry("350x115")
-        self.options_win.title("Upload Options")
-        self.options_win.iconphoto(False, PhotoImage(file="images/icon.png"))
-
-        def normal():
-            self.options_win.destroy()
-            upload_obj.upload_all()
-
-        def specific():
-            self.options_win.destroy()
-            upload_obj.upload_skus(self.specific_var.get())
-
-        def start_point():
-            self.options_win.destroy()
-            upload_obj.upload_from(self.start_point_var.get(), self.end_point_var.get())
-
-        tk.Button(self.options_win, width=15, bg="#146e72", fg="white", font=self.small_font, text="Normal Upload", command=normal).place(x=5, y=5)
-
-        self.specific_var = tk.StringVar()
-        self.specific_entry = tk.Entry(self.options_win, width=30, textvariable=self.specific_var)
-        self.specific_entry.place(x=155, y=45)
-        tk.Button(self.options_win, width=15, bg="#142e65", fg="white", font=self.small_font, text="Specific Items", command=specific).place(x=5, y=40)
-        self.specific_entry.bind("<Return>", lambda x: specific())
-
-        self.start_point_var = tk.StringVar(value=start)
-        self.end_point_var = tk.StringVar(value="")
-
-        self.start_point_entry = tk.Entry(self.options_win, width=15, textvariable=self.start_point_var)
-        self.end_point_entry = tk.Entry(self.options_win, width=15, textvariable=self.end_point_var)
-        self.start_point_entry.place(x=155, y=80)
-        self.end_point_entry.place(x=245, y=80)
-
-        tk.Button(self.options_win, width=15, bg="#124e71", fg="white", font=self.small_font, text="Starting Point", command=start_point).place(x=5, y=75)
-        self.start_point_entry.bind("<Return>", lambda x: start_point())
+        """Ask which items to upload and how long to wait between them, then start."""
+        self.upload_options.open(upload_obj, start)
 
     def _load_photo_image(self, path, size):
         try:
