@@ -14,6 +14,9 @@ from .upload_options_dialog import UploadOptionsDialog
 from .utils import display_error
 
 
+UPDATE_CHECK_MS = 60 * 60 * 1000  # hourly, as the app is often left open
+
+
 def deleter_status_message(account_config):
     try:
         website_data = account_config.website_item
@@ -139,6 +142,39 @@ class UI(BaseUI):
                 self.window.after(100, poll)
 
         self.window.after(100, poll)
+
+    def watch_for_updates(self, checker):
+        """Look for a newer version now and every hour, showing a button if there is one.
+        The check runs off the main thread so a slow connection doesn't freeze the window."""
+        result = []
+        threading.Thread(target=lambda: result.append(checker.new_changes()), daemon=True).start()
+
+        def poll():
+            if not result:
+                self.window.after(500, poll)
+                return
+            if result[0]:
+                self._show_update_button(result[0])
+            self.window.after(UPDATE_CHECK_MS, lambda: self.watch_for_updates(checker))
+
+        self.window.after(500, poll)
+
+    def _show_update_button(self, changes):
+        if not hasattr(self, "update_button"):
+            self.update_button = tk.Button(self.options_frame, font=self.big_font, bg="#c25700", fg="white", width=14,
+                                           padx=4, pady=3, text="Update available", relief="ridge")
+            self.update_button.place(x=605, y=0)
+        self.update_button.configure(command=lambda: self._show_update_details(changes))
+
+    def _show_update_details(self, changes):
+        shown = [f"\u2022 {change}" for change in changes[:10]]
+        if len(changes) > 10:
+            shown.append(f"\u2022 and {len(changes) - 10} more")
+        tkinter.messagebox.showinfo("Update available", "\n".join((
+            "A newer version of SevenBit is ready.", "",
+            "What's new:", *shown, "",
+            "To update, close the app and press the update button in your taskbar.",
+        )))
 
     def make_font(self, size):
         return tkinter.font.Font(self.window, family="Helvetica", size=size)

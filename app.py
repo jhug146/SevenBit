@@ -3,6 +3,7 @@ from tkinter import messagebox
 import functools
 
 from state import ItemType, UploadMode
+from updates import UpdateChecker
 from upload.models import ItemList
 from upload import Upload, EbayTranslator, UploadCallbacks
 from ui import AppActions
@@ -87,6 +88,8 @@ class App:
             check_vinted=vinted_check_dialog.show,
             convert_skus=SkuConverterDialog(ui.window).show,
         ))
+
+        ui.watch_for_updates(UpdateChecker())
 
         self.ui = ui
 
