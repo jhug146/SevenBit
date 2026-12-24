@@ -8,7 +8,8 @@ import pytest
 import requests
 
 from ui.tkinter import vinted_sales_dialog as dialog_module
-from ui.tkinter.vinted_sales_dialog import VintedSalesDialog, last_days, parse_day
+from ui.tkinter.date_picker import step_month
+from ui.tkinter.vinted_sales_dialog import VintedSalesDialog, last_days
 from upload.destinations.loved_jeans import WebsiteDestination
 
 HEADER = b"date,sku,code,title,price,buyer,order_postage,order_number\r\n"
@@ -51,11 +52,9 @@ def test_bad_replies_raise(website, status, content):
         website.download()
 
 
-def test_parse_day():
-    for text in ("24/12/2026", " 24/12/26 ", "2026-12-24"):
-        assert parse_day(text) == date(2026, 12, 24)
-    with pytest.raises(ValueError):
-        parse_day("31/02/2026")
+def test_step_month_crosses_years():
+    assert step_month(2026, 12, 1) == (2027, 1)
+    assert step_month(2026, 1, -1) == (2025, 12)
 
 
 def test_last_days_includes_today():
@@ -89,13 +88,15 @@ def test_saves_chosen_dates(root, monkeypatch, tmp_path):
                         lambda **k: asked.append(k["initialfile"]) or str(target))
     dialog = VintedSalesDialog(root, lambda start, end: (HEADER + SALE, 1))
     dialog.show()
-    for box, text in ((dialog.from_box, "01/12/2026"), (dialog.to_box, "24/12/2026")):
-        box.delete(0, "end")
-        box.insert(0, text)
-    dialog._start_typed()
+    dialog.dates.days = {"From": date(2026, 2, 10), "To": date(2026, 2, 20)}
+    dialog.dates.toggle("From")
+    day_5 = next(w for w in dialog.dates.calendar.winfo_children() if str(w.cget("text")) == "5")
+    day_5.invoke()
+    assert dialog.dates.open_label is None
+    dialog._start_chosen()
     pump(root, lambda: dialog.win is None)
     assert target.read_bytes() == HEADER + SALE
-    assert asked == ["vinted_sales_2026-12-01_to_2026-12-24.csv"]
+    assert asked == ["vinted_sales_2026-02-05_to_2026-02-20.csv"]
 
 
 def test_error_returns_to_choices(root, monkeypatch):
@@ -110,7 +111,7 @@ def test_error_returns_to_choices(root, monkeypatch):
     dialog._start(None, None)
     pump(root, lambda: errors)
     assert errors == ["refused"]
-    assert dialog.from_box.winfo_exists()
+    assert dialog.dates.winfo_exists()
 
 
 def test_closing_mid_download_never_asks_to_save(root, monkeypatch):

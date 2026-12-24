@@ -1,21 +1,12 @@
 import threading
 import tkinter as tk
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from tkinter import filedialog, messagebox
 
-from .popup import BG, FONT, MUTED, TEXT, Popup, add_footer_button, add_note, add_row
+from .date_picker import DatePickers
+from .popup import BG, FONT, TEXT, Popup, add_footer_button, add_note, add_row
 
 _SHOWN = "%d/%m/%Y"
-
-
-def parse_day(text):
-    """Read a typed day such as 24/12/2026, 24/12/26 or 2026-12-24."""
-    for layout in (_SHOWN, "%d/%m/%y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text.strip(), layout).date()
-        except ValueError:
-            pass
-    raise ValueError(f"\"{text.strip()}\" isn't a date. Type it like 24/12/2026.")
 
 
 def last_days(count, today):
@@ -46,27 +37,14 @@ class VintedSalesDialog(Popup):
 
         tk.Label(self.body, text="Or choose the dates", font=(FONT, 13, "bold"), bg=BG, fg=TEXT,
                  anchor="w").pack(fill="x", pady=(14, 4))
-        line = tk.Frame(self.body, bg=BG)
-        line.pack(fill="x")
-        self.from_box = self._add_date(line, "From", today.replace(day=1))
-        self.to_box = self._add_date(line, "To", today)
-        add_footer_button(self.body, "Download", self._start_typed)
+        self.dates = DatePickers(self.body, {"From": today.replace(day=1), "To": today})
+        self.dates.pack(fill="x")
+        add_footer_button(self.body, "Download", self._start_chosen)
 
-    def _add_date(self, parent, label, day):
-        tk.Label(parent, text=label, font=(FONT, 11), bg=BG, fg=MUTED).pack(side="left", padx=(0, 6))
-        box = tk.Entry(parent, font=(FONT, 12), width=11, relief="solid", borderwidth=1)
-        box.insert(0, day.strftime(_SHOWN))
-        box.bind("<Return>", lambda _e: self._start_typed())
-        box.pack(side="left", padx=(0, 16), ipady=3)
-        return box
-
-    def _start_typed(self):
-        try:
-            start, end = parse_day(self.from_box.get()), parse_day(self.to_box.get())
-            if start > end:
-                raise ValueError("The From date is after the To date.")
-        except ValueError as e:
-            messagebox.showerror("Vinted Sales", str(e), parent=self.win)
+    def _start_chosen(self):
+        start, end = self.dates.days["From"], self.dates.days["To"]
+        if start > end:
+            messagebox.showerror("Vinted Sales", "The From date is after the To date.", parent=self.win)
             return
         self._start(start, end)
 
