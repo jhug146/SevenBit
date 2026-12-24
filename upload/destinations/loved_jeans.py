@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import pathlib
 import requests
@@ -82,6 +84,27 @@ class WebsiteDestination(Destination):
         except Exception as e:
             display.push_error(e, sku)
             return None
+
+    def vinted_sales_csv(self, start=None, end=None):
+        """Download the Vinted sales between two days (inclusive), or all of them.
+        Returns the CSV as bytes and the number of items sold. Raises if the website refuses."""
+        website_data = self.account_config.website_item
+        data = {"username": website_data["username"], "password": website_data["password"]}
+        if start:
+            data["from"] = start.isoformat()
+        if end:
+            data["to"] = end.isoformat()
+
+        # Not self.client, because this runs in the background and may overlap an upload
+        response = requests.post(self.account_config.website_url + "/get_csv_vinted/", data=data, timeout=60)
+        if response.status_code == 403:
+            raise Exception("The website refused the login for this account.")
+        response.raise_for_status()
+
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"), newline="")))
+        if not rows or "order_number" not in rows[0]:
+            raise Exception("The website didn't return a sales file.")
+        return response.content, sum(1 for row in rows[1:] if row)
 
     def upload_item(self, item_batch, images, listing_number: int) -> UploadResult:
         item = item_batch.original

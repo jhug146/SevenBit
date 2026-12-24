@@ -14,6 +14,7 @@ from ui.tkinter.item_type_dialog import ItemTypeDialog
 from ui.tkinter.sku_converter_dialog import SkuConverterDialog
 from ui.tkinter.upload_mode_dialog import UploadModeDialog
 from ui.tkinter.vinted_check_dialog import VintedCheckDialog
+from ui.tkinter.vinted_sales_dialog import VintedSalesDialog
 from upload.destinations import EbayImageStore, EbaySiteDestination, WebsiteDestination, VintedDestination, SITES
 
 
@@ -87,6 +88,7 @@ class App:
             get_status=functools.partial(ui.update_title, item_type.accounts),
             check_vinted=vinted_check_dialog.show,
             convert_skus=SkuConverterDialog(ui.window).show,
+            vinted_sales=VintedSalesDialog(ui.window, website_dest.vinted_sales_csv).show,
         ))
 
         ui.watch_for_updates(UpdateChecker())

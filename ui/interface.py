@@ -13,6 +13,7 @@ class AppActions:
     get_status: Callable
     check_vinted: Callable
     convert_skus: Callable
+    vinted_sales: Callable
 
 
 class BaseUI(ABC):

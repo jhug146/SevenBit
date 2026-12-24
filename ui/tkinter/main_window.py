@@ -94,6 +94,7 @@ class UI(BaseUI):
             ("#148920", "Get Status",  actions.get_status,      305,  50),
             ("#0f7a80", "Check Vinted", actions.check_vinted,  455,   0),
             ("#133e72", "Convert SKU", actions.convert_skus,   455,  50),
+            ("#117f89", "Vinted Sales", actions.vinted_sales,  605,  50),
         )
         for bg, text, cmd, x, y in button_details:
             tk.Button(self.options_frame, font=self.big_font, bg=bg, fg="white", width=10, padx=4, pady=3,
