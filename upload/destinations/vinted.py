@@ -340,6 +340,9 @@ class VintedDestination(Destination):
     """
 
     _SELL_URL = "https://www.vinted.co.uk/items/new"
+    _ITEM_URL = "https://www.vinted.co.uk/items/"
+    _NEWEST_LISTINGS_URL = ("https://www.vinted.co.uk/api/v2/wardrobe/69028568/items"  # sarahughff's shop
+                            "?page=1&per_page=20&order=newest_first")
     _BROWSE_URLS = [
         "https://www.vinted.co.uk/",
         "https://www.vinted.co.uk/catalog?search_text=jeans",
@@ -360,6 +363,8 @@ class VintedDestination(Destination):
         self._lock = threading.Lock()
         self._upload_count = 0
         self._next_long_pause_at = random.randint(3, 6)
+        self._ready_at = 0.0        # time.monotonic() when the next item may start
+        self._refused = ""          # set if Vinted refuses a request, which stops uploads until a restart
 
     @property
     def name(self) -> str:
@@ -419,11 +424,21 @@ class VintedDestination(Destination):
         path_list = [p for p in paths.split(";") if p]
         return path_list or None
 
+    def seconds_until_ready(self) -> float:
+        return max(0.0, self._ready_at - time.monotonic())
+
     def upload_item(self, item_batch, images: list | None, listing_number: int) -> UploadResult:
+        result = self._upload_item(item_batch, images)
+        result.website_fields["vinted_status"] = {
+            UploadStatus.SUCCESS: "uploaded", UploadStatus.WARNING: "draft", UploadStatus.FAILURE: "failed",
+        }[result.status]
+        return result
+
+    def _upload_item(self, item_batch, images: list | None) -> UploadResult:
         item = item_batch.original
         with self._lock:
             try:
-                blocked = self._check_before_upload()
+                blocked = self._refused or self._check_before_upload()
             except Exception as e:
                 blocked = f"form check could not finish, so nothing was uploaded: {e}"
             if blocked:
@@ -436,12 +451,49 @@ class VintedDestination(Destination):
             self._log_step(f"upload result: {result.message}")
             self._upload_count += 1
             if self._upload_count >= self._next_long_pause_at:
-                _human_delay(300, 600)  # 5–10 min break every few items
+                pause = random.uniform(300, 600)  # 5–10 min break every few items
                 self._upload_count = 0
                 self._next_long_pause_at = random.randint(3, 6)
             else:
-                _human_delay(45, 150)
+                pause = random.uniform(45, 150)
+            # The upload queue does the waiting, so the website hears about this item first
+            self._ready_at = time.monotonic() + pause
+            if result.status is UploadStatus.SUCCESS:
+                result.website_fields["vinted_url"] = self._find_listing_url(item.sku)
         return result
+
+    def _find_listing_url(self, sku: str) -> str:
+        """Look for the new listing in the shop. Returns '' if it can't be found."""
+        code = f"#{encode_sku(sku)}"
+        try:
+            for _ in range(2):
+                _human_delay(55, 75)  # new listings take a moment to appear
+                reply = self._fetch_newest_listings()
+                self._log_step(f"find {code}: status {reply['status']}")
+                if reply["status"] in (403, 429):
+                    self._refused = ("uploads are stopped because Vinted refused a request "
+                                     f"({reply['status']}). Check Vinted in the browser, then restart SevenBit")
+                    self._notify(f"Vinted: {self._refused}")
+                    return ""
+                ids = [int(i["id"]) for i in reply["items"] or []
+                       if i["title"].strip().endswith(code)
+                       and not (i.get("is_draft") or i.get("is_closed") or i.get("is_hidden"))]
+                if ids:
+                    return f"{self._ITEM_URL}{max(ids)}"
+            self._notify(f"Vinted: {sku} was uploaded, but its listing couldn't be found to get the link")
+        except Exception as e:  # the item is already uploaded, so this mustn't count as a failure
+            log.warning("Vinted: could not look up %s", sku, exc_info=True)
+            self._log_step(f"find {code}: {type(e).__name__}: {str(e)[:300]}")
+        return ""
+
+    def _fetch_newest_listings(self) -> dict:
+        """Ask Vinted for the shop's newest listings, from the logged-in page.
+        Returns the HTTP status (0 if there was no reply) and the items (None if unreadable)."""
+        return self._driver.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            fetch(arguments[0], {headers: {Accept: 'application/json'}})
+                .then(async r => done({status: r.status, items: (await r.json().catch(() => ({}))).items || null}))
+                .catch(() => done({status: 0, items: null}));""", self._NEWEST_LISTINGS_URL)
 
     def _notify(self, message: str):
         if self._display:

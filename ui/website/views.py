@@ -99,6 +99,7 @@ def items(request):
                     "label": dest.label,
                     "name": dest.name,
                     "checked": uc._website_state.get(dest.name, False),
+                    "required": dest.name == uc.REQUIRED,
                 })
         upload_mode_ctx = {
             "ebay_sites": ebay_sites,
@@ -281,6 +282,7 @@ def update_upload_mode(request):
             uc.upload_state[i] = 1 if request.POST.get(f"ebay_{opt}") else 0
         for dest in uc._website_dests:
             uc._website_state[dest.name] = bool(request.POST.get(f"dest_{dest.name}"))
+        uc.enforce_required()
         return JsonResponse({"success": True})
     return JsonResponse({"success": False})
 

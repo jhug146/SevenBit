@@ -7,3 +7,6 @@ __pycache__/
 profiles/
 user/accounts.json
 vinted_checks/
+
+# Uploads the website hasn't confirmed yet
+unreported_uploads/

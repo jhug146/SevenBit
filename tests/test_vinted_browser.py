@@ -41,6 +41,7 @@ def dest(driver, tmp_path, monkeypatch):
     d._timeout = 4
     d._login_timeout = 1
     d._SELL_URL = FORM
+    d._fetch_newest_listings = lambda: {"status": 200, "items": [{"id": 7, "title": "Jeans #B7B15"}]}
     d.messages = []
     d.closed = 0
 
@@ -116,6 +117,7 @@ def test_not_logged_in_is_not_reported_as_broken(dest):
 def test_upload_checks_once_a_day_then_uploads(dest, batch, driver):
     result = upload(dest, batch)
     assert result.status is UploadStatus.SUCCESS, result.message
+    assert result.website_fields == {"vinted_status": "uploaded", "vinted_url": "https://www.vinted.co.uk/items/7"}
     assert driver.current_url.endswith("uploaded.html")
     assert dest.closed == 0  # the upload carries on in the same browser
     assert any("GREEN" in m for m in dest.messages)
@@ -182,5 +184,6 @@ def test_wrong_colour_is_saved_as_draft(dest, batch, driver):
     dest._SELL_URL = FORM + "?break=colour-ignores"
     result = upload(dest, batch)
     assert result.status is UploadStatus.WARNING
+    assert result.website_fields == {"vinted_status": "draft"}
     assert "Colour shows 'Black' instead of 'Blue'" in result.message
     assert driver.current_url.endswith("draft.html")

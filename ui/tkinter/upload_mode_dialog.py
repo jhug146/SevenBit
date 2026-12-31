@@ -19,7 +19,11 @@ class UploadModeDialog(popup.Popup):
     def build(self, body):
         destinations = self._destinations()
         for name, label, enabled in destinations:
-            self._add_switch_row(body, name, label, enabled)
+            if name == self.upload_mode.REQUIRED:
+                row = popup.add_row(body, label, _DESCRIPTIONS.get(name), lambda: None)
+                popup.add_tag(row, "ALWAYS ON", popup.GREEN)
+            else:
+                self._add_switch_row(body, name, label, enabled)
         if not destinations:
             popup.add_note(body, "This account can't upload anywhere.")
         popup.add_footer_button(body, "Done", self.close)

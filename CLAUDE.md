@@ -11,11 +11,11 @@ Neither system's code is in this repo. Everything below describes SevenBit's sid
 
 ## What matters most to the other systems
 
-1. **The SKU is the only shared key.** SevenBit saves no record of what it uploaded. eBay's listing ID and Vinted's URL are not stored or sent to the website, so listings have to be matched by SKU, or by wash code on Vinted.
+1. **The SKU is the only shared key.** The website is the record of where every item has been uploaded, so every destination's result must be sent to it. SevenBit keeps no lasting record of its own. It sends eBay's item number and Vinted's URL to the website (`ebay_item_id`, `vinted_url`), but either can be blank, and items uploaded before January 2027 have neither. Otherwise match by SKU, or by wash code on Vinted.
 2. **Vinted shows a wash code, not the SKU.** It is the `#XXXXX` at the end of the title. See "SKUs and wash codes".
 3. **One item can be live in several places.** Each listing has a quantity of 1, so a sale in one place means the others need to come down.
-4. **Uploads can partly succeed.** Destinations run in parallel and nothing is rolled back. An item may be on eBay but not the website, or the reverse.
-5. **Uploading a SKU again is not blocked.** SevenBit doesn't check whether it is already listed. Each eBay upload uses a new idempotency key, so a repeat can create a second listing. The website receives the same POST again.
+4. **Uploads can partly succeed.** Nothing is rolled back. An item may be on eBay but not the website, or the reverse.
+5. **Uploading a SKU again is not blocked.** SevenBit doesn't check whether it is already listed. Each eBay upload uses a new idempotency key, so a repeat can create a second listing. The website receives the same POST again, and should reply `Success` to a duplicate. The repeat may have blank `ebay_item_id`, `vinted_status` or `vinted_url`, which shouldn't overwrite saved values.
 6. **SevenBit only creates.** It has no code to edit, end or delete a listing anywhere.
 
 ## How an upload works
@@ -27,8 +27,10 @@ Neither system's code is in this repo. Everything below describes SevenBit's sid
 5. **Translate**: a version is made for each enabled eBay site, with currency conversion (`upload/translation/`).
 6. **For each item, in order** (`upload/upload.py`):
    1. Photos are uploaded to each enabled destination, one destination at a time.
-   2. The item is sent to all enabled destinations in parallel.
-   3. The next item starts when every destination has finished.
+   2. The item is sent to eBay and Vinted in parallel.
+   3. When they have finished, it is sent to the website along with how they went. It is sent even if they failed.
+      Until the website replies `Success`, the upload is kept in `unreported_uploads/` (`upload/destinations/unreported.py`). The next time that account uploads anything, leftovers are sent in the background, so **an item can reach the server days late**. Photos that failed are sent again too.
+   4. The next item starts after any Vinted pause.
 
 If eBay photos fail, the whole item is skipped everywhere. If website photos fail, the error is shown but **the item is still sent to the website**, so the server can receive an item with no photos. The exception is "fast images" mode, where a website photo failure skips the item.
 
@@ -37,12 +39,12 @@ If eBay photos fail, the whole item is skipped everywhere. If website photos fai
 | Toggle | Destination | On by default | Code |
 |---|---|---|---|
 | `UK` | eBay UK | Yes | `upload/destinations/ebay.py` |
-| `SQL` | Loved Jeans website | Yes | `upload/destinations/loved_jeans.py` |
+| `SQL` | Loved Jeans website | Always on, can't be switched off | `upload/destinations/loved_jeans.py` |
 | `Vinted` | Vinted | No | `upload/destinations/vinted.py` |
 | `US` `AUS` `FR` `DE` `IT` `ES` | Other eBay sites | No, and hidden in the UI | `upload/destinations/ebay.py` |
 | `IMG` | "Fast images": eBay uses photo URLs hosted by the website | No | `EbayImageStore` in `ebay.py` |
 
-An account can limit its destinations with `allowed_destinations`.
+An account can limit its destinations with `allowed_destinations`. This is the only way the website is left out: an account whose list doesn't include `SQL` never sends to it.
 
 ## Web server API used by SevenBit
 
@@ -103,6 +105,9 @@ Keys in `item` (from `field_mapping` in `user/upload.json`; values are normally 
 | `feature` | `Stretch`, or empty if `100% Cotton` | |
 | `notes` | `Listed as Measured Size` if tag and measured sizes differ, otherwise empty | |
 | `sizeType`, `garmentCare`, `occasion` | Fixed: `Regular`, `Machine Washable`, `Casual` | |
+| `ebay_item_id` | eBay's reply | The item number alone, as a string, e.g. `123456789012`. Blank if eBay was off or failed, or its reply had no number. eBay UK's if several sites are on |
+| `vinted_status` | Vinted result | `uploaded`, `draft`, `failed`, or blank if Vinted was off |
+| `vinted_url` | Looked up on the Vinted profile | e.g. `https://www.vinted.co.uk/items/123`. Only ever set when the status is `uploaded`, and can still be blank then if the listing wasn't found |
 | `paths` | Only semicolons, e.g. `;;;` | A photo count, not real paths: one fewer than the number of semicolons in the spreadsheet's `Path` cell |
 
 ### `POST /is_deleter_running/`
@@ -182,7 +187,8 @@ There is no API for this, so SevenBit fills in the "Sell an item" form in Chrome
 - **Price**: `int((price - 2.40) / 1.06 + 3.00)`, in whole pounds.
 - **Always**: material Denim, parcel Medium.
 - **Read-back**: every field is checked before Upload is pressed. If anything is wrong, the item is **saved as a draft** and shown as a warning, so not every item sent to Vinted is live.
-- **Speed**: it waits 45–150 seconds after each item, and 5–10 minutes after every 3–6 items. This holds up the whole queue, because the next item waits for every destination.
+- **Speed**: it waits 45–150 seconds after each item, and 5–10 minutes after every 3–6 items. This holds up the whole queue, but the website is sent the item before the pause.
+- **Finding the URL**: about a minute after uploading, it reads the shop's 20 newest listings and matches the wash code, trying twice at most. If Vinted refuses (403 or 429), Vinted uploads stop until SevenBit is restarted.
 - **Daily form check**: before the first Vinted upload each day it fills in a made-up listing and leaves without saving. Red blocks Vinted uploads until a check passes. Results and `progress.log` are in `vinted_checks/`.
 - **Field names** are all in `upload/destinations/vinted_form.py`, usually the only file to change when Vinted renames something.
 

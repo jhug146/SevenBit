@@ -11,6 +11,8 @@ class ItemBatch:
     def __init__(self, items: list, original: Item):
         self._items = items
         self.original = original
+        self.website_fields = {}  # filled in from the other destinations' results
+        self.unreported_path = None  # where this upload is saved until the website confirms it
 
     def __getitem__(self, site_num: int) -> Item:
         return self._items[site_num]

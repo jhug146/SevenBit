@@ -125,8 +125,8 @@
     {% endfor %}
     {% for dest in upload_mode.website_dests %}
     <label class="checkbox-item">
-      <input type="checkbox" name="dest_{{ dest.name }}" id="dest_{{ dest.name }}" {% if dest.checked %}checked{% endif %}>
-      {{ dest.label }}
+      <input type="checkbox" name="dest_{{ dest.name }}" id="dest_{{ dest.name }}" {% if dest.checked %}checked{% endif %}{% if dest.required %} disabled{% endif %}>
+      {{ dest.label }}{% if dest.required %} (always on){% endif %}
     </label>
     {% endfor %}
   </div>

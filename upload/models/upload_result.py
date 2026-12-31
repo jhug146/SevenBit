@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -12,6 +12,7 @@ class UploadStatus(Enum):
 class UploadResult:
     status: UploadStatus
     message: str = ""
+    website_fields: dict = field(default_factory=dict)  # what to tell the website about this listing
 
 
 @dataclass

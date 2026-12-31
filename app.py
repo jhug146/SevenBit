@@ -58,6 +58,7 @@ class App:
         # upload_images in the upload loop, only one real upload to the website occurs.
         ebay_image_store.set_fast_source(website_dest.upload_images)
         upload_changer.register(destinations)
+        upload_changer.apply_allowed_destinations(item_type.accounts.allowed_destinations)
 
         make_display = lambda listings, upload: UploadDisplay(listings, ui, upload)
 

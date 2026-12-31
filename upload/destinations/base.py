@@ -40,6 +40,24 @@ class Destination(ABC):
         destinations (image failure is reported but the item upload continues)."""
         return True
 
+    @property
+    def uploads_last(self) -> bool:
+        """Whether to wait for the other destinations, so their results can be sent to this one."""
+        return False
+
+    def note_results(self, item_batch, images: list | None):
+        """Called on destinations that upload last, each time another destination finishes an item."""
+        pass
+
+    def start_catching_up(self, display):
+        """Called when an upload starts, to finish anything left over from earlier ones
+        in the background. No-op by default."""
+        pass
+
+    def seconds_until_ready(self) -> float:
+        """How long the upload queue should wait before giving this destination another item."""
+        return 0
+
     def clear_image_cache(self, sku: str):
         """Clear cached image upload result for this SKU. No-op by default."""
         pass

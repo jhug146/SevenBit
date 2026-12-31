@@ -56,7 +56,7 @@ def run(monkeypatch):
         events = []
         clock = Clock()
         dest = FakeDest(
-            name="Fake", fail_on_image_error=True, has_data=lambda b: True, clear_image_cache=lambda sku: None,
+            name="Fake", label="Fake", uploads_last=False, seconds_until_ready=lambda: 0, start_catching_up=lambda display: None, fail_on_image_error=True, has_data=lambda b: True, clear_image_cache=lambda sku: None,
             upload_images=lambda images, sku, title, display: None if sku in failed_images else ["x"],
             upload_item=lambda batch, images, n: events.append((clock.now, batch.sku)) or UploadResult(UploadStatus.SUCCESS))
         display = SimpleNamespace(set_item_status=lambda n, status: None,

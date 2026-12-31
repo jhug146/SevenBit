@@ -43,6 +43,7 @@ class WebApp:
 
         ebay_image_store.set_fast_source(website_dest.upload_images)
         upload_changer.register(destinations)
+        upload_changer.apply_allowed_destinations(item_type.accounts.allowed_destinations)
 
         make_display = lambda listings, upload: DjangoUploadDisplay(listings, upload)
 

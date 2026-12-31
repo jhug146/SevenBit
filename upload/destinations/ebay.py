@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from http import HTTPStatus
 import os
+import re
 import time
 import uuid
 
@@ -47,6 +48,12 @@ fragment Warning on ListingWarning {
   ... on SubsidiaryListingWarning { warningCode warningMessage }
 }
 """
+
+
+def _item_number(listing_id) -> str:
+    """The plain item number, even if eBay wraps it as 'v1|123456789012|0'. Blank if there isn't one."""
+    match = re.search(r"\d{9,}", str(listing_id or ""))
+    return match.group() if match else ""
 
 
 @dataclass(frozen=True)
@@ -291,7 +298,13 @@ class EbaySiteDestination(Destination):
             return UploadResult(UploadStatus.FAILURE, message=f"{site_label}: Ebay Upload  ---  Unexpected response  ----  {result}")
 
         outcome = "Validated (not listed)" if kind == "CreateListingValidationSuccess" else "Success"
+        website_fields = {}
         remaining_warnings = self._unignored_warnings(result.get("warnings") or [])
+        if kind == "CreateListingSuccess":
+            listing_id = (result.get("listing") or {}).get("listingId")
+            website_fields["ebay_item_id"] = _item_number(listing_id)
+            if not website_fields["ebay_item_id"]:
+                remaining_warnings.append(f"Listed, but no item number could be read from {listing_id!r}")
         if remaining_warnings:
-            return UploadResult(UploadStatus.WARNING, message=f"{site_label}: {outcome}  ---  Warning  ----  {remaining_warnings}")
-        return UploadResult(UploadStatus.SUCCESS, message=f"{site_label}: {outcome}")
+            return UploadResult(UploadStatus.WARNING, f"{site_label}: {outcome}  ---  Warning  ----  {remaining_warnings}", website_fields)
+        return UploadResult(UploadStatus.SUCCESS, f"{site_label}: {outcome}", website_fields)

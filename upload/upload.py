@@ -1,11 +1,11 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 
-from upload.models.upload_result import UploadStatus
+from upload.models.upload_result import UploadResult, UploadStatus
 
 
 @dataclass
@@ -73,6 +73,9 @@ class Upload:
         self.listing_number = 0
         self.display = self.make_display(listings, self)
         try:
+            for dest in self.all_dests:
+                if self.upload_mode.is_destination_enabled(dest.name):
+                    dest.start_catching_up(self.display)
             self._upload_listings(listings, delay_minutes)
         finally:
             # A stop during the last item must not carry over and stop the next upload
@@ -80,11 +83,13 @@ class Upload:
 
     def _upload_listings(self, listings, delay_minutes):
         for self.listing_number, item_batch in enumerate(listings, 1):
+            enabled_dests = self._enabled_dests(item_batch)
+            if not self._wait(max((d.seconds_until_ready() for d in enabled_dests), default=0)):
+                return
             if self.stop_upload:
                 self.on_error(f"Upload stopped on this SKU: {item_batch.sku}")
                 break
 
-            enabled_dests = self._enabled_dests(item_batch)
             for dest in self.all_dests:
                 dest.clear_image_cache(item_batch.sku)
 
@@ -92,7 +97,7 @@ class Upload:
             if image_results is None:
                 continue
 
-            feedback = self._upload_items_parallel(item_batch, enabled_dests, image_results)
+            feedback = self._upload_to_all(item_batch, enabled_dests, image_results)
             worst_error = self._process_feedback(feedback, item_batch.sku)
             self.display.set_item_status(self.listing_number - 1, worst_error)
             self.on_tick()
@@ -105,7 +110,10 @@ class Upload:
         """Pause between items, ending early if Stop Upload is pressed.
         Returns False if the app was closed, as this thread would otherwise carry on uploading."""
         self.display.push_error(f"Waiting {minutes:g} minute{'' if minutes == 1 else 's'} before this item", next_sku)
-        end = time.monotonic() + minutes * 60
+        return self._wait(minutes * 60)
+
+    def _wait(self, seconds) -> bool:
+        end = time.monotonic() + seconds
         while not self.stop_upload:
             if not threading.main_thread().is_alive():
                 return False
@@ -135,13 +143,30 @@ class Upload:
             image_results[dest] = images
         return image_results
 
-    def _upload_items_parallel(self, item_batch, enabled_dests, image_results):
+    def _upload_to_all(self, item_batch, enabled_dests, image_results):
+        """Upload to the marketplaces in parallel, then tell the website how they went."""
+        def upload_to(dest):
+            try:
+                return dest.upload_item(item_batch, image_results[dest], self.listing_number)
+            except Exception as e:  # the website must still hear about the other destinations
+                return UploadResult(UploadStatus.FAILURE, message=f"{dest.label}: {type(e).__name__}: {e}")
+
+        first = [d for d in enabled_dests if not d.uploads_last]
+        last = [d for d in enabled_dests if d.uploads_last]
+        fields = item_batch.website_fields = {}
         with ThreadPoolExecutor() as executor:
-            futures = [
-                executor.submit(dest.upload_item, item_batch, image_results[dest], self.listing_number)
-                for dest in enabled_dests
-            ]
-        return [f.result() for f in futures]
+            futures = {executor.submit(upload_to, dest): dest for dest in first}
+            for future in as_completed(futures):
+                for key, value in future.result().website_fields.items():
+                    # eBay UK's number beats other sites'
+                    if not fields.get(key) or (value and futures[future].name == "UK"):
+                        fields[key] = value
+                for dest in last:
+                    dest.note_results(item_batch, image_results[dest])
+        feedback = [future.result() for future in futures]
+
+        # Not in the executor, which refuses new work once the app's window has been closed
+        return feedback + [upload_to(dest) for dest in last]
 
     def _process_feedback(self, feedback, sku):
         worst_error = UploadStatus.SUCCESS
