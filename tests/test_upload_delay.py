@@ -52,7 +52,7 @@ class FakeDest(SimpleNamespace):
 @pytest.fixture
 def run(monkeypatch):
     """Upload three items and return (time, event) for everything that happened."""
-    def _run(delay, failed_images=(), stop_while_waiting=False):
+    def _run(delay, failed_images=(), stop_while_waiting=False, stopped_before=False):
         events = []
         clock = Clock()
         dest = FakeDest(
@@ -68,6 +68,8 @@ def run(monkeypatch):
                     UploadCallbacks(None, None, lambda: None, lambda message: events.append((clock.now, message))))
         if stop_while_waiting:
             clock.on_sleep = lambda: up.set_upload(True)
+        if stopped_before:
+            up.set_upload(True)
         monkeypatch.setattr(upload_module, "time", clock)
         up.upload_all(delay_minutes=delay)
         up.items_thread.join(10)
@@ -99,6 +101,10 @@ def test_stop_cuts_the_wait_short(run):
     events, finished = run(60, stop_while_waiting=True)
     assert events[-1][1] == "Upload stopped on this SKU: B"
     assert finished < 1
+
+
+def test_closing_a_finished_uploads_window_does_not_stop_the_next_upload(run):
+    assert run(0, stopped_before=True) == ([(0, "A"), (0, "B"), (0, "C")], 0)
 
 
 def test_closing_the_app_ends_the_wait():

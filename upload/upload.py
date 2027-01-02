@@ -61,6 +61,11 @@ class Upload:
         self.upload_mode.apply_allowed_destinations(self.accounts.allowed_destinations)
 
     def upload_items(self, en_listings, delay_minutes=0.0):
+        # Closing the progress window of a finished upload also asks for a stop, which must not
+        # stop this one. If the last upload is still running, its stop is left in place.
+        previous = getattr(self, "items_thread", None)
+        if previous is None or not previous.is_alive():
+            self.stop_upload = False
         self.items_thread = threading.Thread(target=self.upload_items_thread, args=(en_listings, delay_minutes))
         self.items_thread.start()
 
